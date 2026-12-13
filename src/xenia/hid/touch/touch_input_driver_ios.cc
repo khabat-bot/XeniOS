@@ -11,10 +11,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
 #include "xenia/base/logging.h"
+#include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
 #include "xenia/ui/virtual_key.h"
@@ -292,6 +295,8 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   // While the overlay is hidden (a controller is in use, or a menu or the layout editor is
   // up), the touch pad stays connected at rest, so games don't see their controller unplugged.
   if (!state.gameplay_enabled) {
+    runtime_model_->ResetLookTravel();
+    has_look_poll_time_ = false;
     return X_ERROR_SUCCESS;
   }
   out_state->gamepad.buttons = state.buttons;
@@ -301,6 +306,31 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   out_state->gamepad.thumb_ly = state.thumb_ly;
   out_state->gamepad.thumb_rx = state.thumb_rx;
   out_state->gamepad.thumb_ry = state.thumb_ry;
+
+  // Swipe look: deliver the finger travel accumulated since the previous poll
+  // as this frame's stick output. Consuming on the sampling side makes the
+  // turned angle depend on travel and time, not on how often the overlay
+  // published, so low frame rates no longer change the aim rate.
+  const auto now = std::chrono::steady_clock::now();
+  float look_dt = 0.0f;
+  if (has_look_poll_time_) {
+    look_dt = std::chrono::duration<float>(now - last_look_poll_time_).count();
+  }
+  last_look_poll_time_ = now;
+  has_look_poll_time_ = true;
+  const IOSTouchPoint look = runtime_model_->ConsumeLookTravel(look_dt);
+  const int16_t look_rx = TouchAxisFromUnit(look.x);
+  const int16_t look_ry = TouchAxisFromUnit(look.y);
+  // Keep a larger per-capture output (e.g. a MoveStick configured to drive the
+  // right stick from its position) instead of stomping on it.
+  if (std::abs(static_cast<int>(look_rx)) >
+      std::abs(static_cast<int>(out_state->gamepad.thumb_rx))) {
+    out_state->gamepad.thumb_rx = look_rx;
+  }
+  if (std::abs(static_cast<int>(look_ry)) >
+      std::abs(static_cast<int>(out_state->gamepad.thumb_ry))) {
+    out_state->gamepad.thumb_ry = look_ry;
+  }
   return X_ERROR_SUCCESS;
 }
 

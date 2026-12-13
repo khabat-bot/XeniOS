@@ -152,6 +152,36 @@ TEST_CASE("Touch input resolver clamps swipe-look vectors") {
   REQUIRE(scaled.y == Approx(-0.25f));
 }
 
+TEST_CASE("Touch look travel turns into frame-rate independent stick output") {
+  IOSTouchPoint travel{};
+  IOSTouchPoint output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.0f));
+
+  // 0.01 stick-seconds over one 60 Hz frame is 0.6 stick, and it is consumed.
+  travel = IOSTouchPoint{0.01f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.6f));
+  REQUIRE(travel.x == Approx(0.0f));
+
+  // The same travel split over one 120 Hz frame gives the same rotation.
+  travel = IOSTouchPoint{0.005f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 120.0f);
+  REQUIRE(output.x == Approx(0.6f));
+  REQUIRE(travel.x == Approx(0.0f));
+
+  // Travel too small to clear the in-game deadzone is held, not dropped.
+  travel = IOSTouchPoint{0.001f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.0f));
+  REQUIRE(travel.x == Approx(0.001f));
+
+  // A long stall is capped so the camera does not snap on resume.
+  travel = IOSTouchPoint{0.0f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.0f));
+  REQUIRE(output.y == Approx(0.0f));
+}
+
 TEST_CASE("Touch analog tuning acceleration boosts high velocity swipes") {
   IOSTouchAnalogTuning tuning;
   tuning.acceleration_scale = 1.0f;

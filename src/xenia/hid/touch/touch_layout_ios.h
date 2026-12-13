@@ -282,9 +282,18 @@ class IOSTouchRuntimeModel {
   IOSTouchResolvedState LoadResolvedState() const;
   void ResetResolvedState();
 
+  // Swipe-look travel, in stick-seconds, produced by the overlay on the main
+  // thread. The HID driver consumes it once per emulated frame, so the turn
+  // amount follows finger travel instead of overlay publish timing.
+  void AddLookTravel(const IOSTouchPoint& travel);
+  IOSTouchPoint ConsumeLookTravel(float dt_seconds);
+  void ResetLookTravel();
+
  private:
   IOSTouchLayoutModel layout_;
   IOSTouchResolvedStateBuffer resolved_state_;
+  mutable std::mutex look_travel_mutex_;
+  IOSTouchPoint look_travel_{};
   mutable std::mutex controls_snapshot_mutex_;
   std::shared_ptr<const std::vector<IOSTouchControlDefinition>>
       controls_snapshot_;

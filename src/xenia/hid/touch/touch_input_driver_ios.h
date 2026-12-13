@@ -10,6 +10,7 @@
 #ifndef XENIA_HID_TOUCH_INPUT_DRIVER_IOS_H_
 #define XENIA_HID_TOUCH_INPUT_DRIVER_IOS_H_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -71,6 +72,10 @@ class TouchInputDriver final : public InputDriver {
   bool RefreshRuntimeModel();
 
   IOSTouchRuntimeModel* runtime_model_ = nullptr;
+  // Wall-clock time of the previous GetState poll, used to convert accumulated
+  // swipe-look travel into per-frame stick output.
+  std::chrono::steady_clock::time_point last_look_poll_time_{};
+  bool has_look_poll_time_ = false;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;
   uint64_t last_keystroke_field_ = 0;

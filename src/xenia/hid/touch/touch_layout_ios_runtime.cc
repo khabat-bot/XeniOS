@@ -9,12 +9,23 @@
 
 #include "xenia/hid/touch/touch_layout_ios.h"
 
+#include <cmath>
 #include <memory>
 #include <utility>
+
+#include "xenia/hid/touch/touch_input_resolver.h"
 
 namespace xe {
 namespace hid {
 namespace touch {
+
+namespace {
+
+// Ceiling on undelivered swipe-look travel (stick-seconds), so a stalled poll
+// cannot snap the camera when polling resumes.
+constexpr float kMaxLookTravelSeconds = 0.25f;
+
+}  // namespace
 
 void IOSTouchResolvedStateBuffer::Store(const IOSTouchResolvedState& state) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -61,6 +72,28 @@ IOSTouchResolvedState IOSTouchRuntimeModel::LoadResolvedState() const {
 
 void IOSTouchRuntimeModel::ResetResolvedState() {
   resolved_state_.Store(IOSTouchResolvedState{});
+}
+
+void IOSTouchRuntimeModel::AddLookTravel(const IOSTouchPoint& travel) {
+  std::lock_guard<std::mutex> lock(look_travel_mutex_);
+  look_travel_.x += travel.x;
+  look_travel_.y += travel.y;
+  const float magnitude = std::hypot(look_travel_.x, look_travel_.y);
+  if (magnitude > kMaxLookTravelSeconds && magnitude > 0.0f) {
+    const float scale = kMaxLookTravelSeconds / magnitude;
+    look_travel_.x *= scale;
+    look_travel_.y *= scale;
+  }
+}
+
+IOSTouchPoint IOSTouchRuntimeModel::ConsumeLookTravel(float dt_seconds) {
+  std::lock_guard<std::mutex> lock(look_travel_mutex_);
+  return ConsumeTouchLookTravel(&look_travel_, dt_seconds);
+}
+
+void IOSTouchRuntimeModel::ResetLookTravel() {
+  std::lock_guard<std::mutex> lock(look_travel_mutex_);
+  look_travel_ = IOSTouchPoint{};
 }
 
 }  // namespace touch

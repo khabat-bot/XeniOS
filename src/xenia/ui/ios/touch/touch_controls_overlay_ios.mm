@@ -870,6 +870,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   std::vector<CFTimeInterval> recent_secondary_candidate_times_;
   std::vector<CGPoint> recent_look_vectors_;
   std::vector<CFTimeInterval> recent_look_motion_times_;
+  std::vector<CFTimeInterval> recent_look_publish_times_;
   std::vector<CGPoint> recent_move_vectors_;
   std::vector<CFTimeInterval> recent_move_motion_times_;
   std::vector<TouchCaptureState> active_captures_;
@@ -1551,6 +1552,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   recent_secondary_candidate_times_.clear();
   recent_look_vectors_.clear();
   recent_look_motion_times_.clear();
+  recent_look_publish_times_.clear();
   recent_move_vectors_.clear();
   recent_move_motion_times_.clear();
   move_control_index_ = NSNotFound;
@@ -1579,6 +1581,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   recent_secondary_candidate_times_.assign(controls.size(), 0.0);
   recent_look_vectors_.assign(controls.size(), CGPointZero);
   recent_look_motion_times_.assign(controls.size(), 0.0);
+  recent_look_publish_times_.assign(controls.size(), 0.0);
   recent_move_vectors_.assign(controls.size(), CGPointZero);
   recent_move_motion_times_.assign(controls.size(), 0.0);
   NSUInteger control_index = 0;
@@ -3450,6 +3453,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 - (void)clearLookMotionState {
   std::fill(recent_look_vectors_.begin(), recent_look_vectors_.end(), CGPointZero);
   std::fill(recent_look_motion_times_.begin(), recent_look_motion_times_.end(), 0.0);
+  std::fill(recent_look_publish_times_.begin(), recent_look_publish_times_.end(), 0.0);
   std::fill(recent_move_vectors_.begin(), recent_move_vectors_.end(), CGPointZero);
   std::fill(recent_move_motion_times_.begin(), recent_move_motion_times_.end(), 0.0);
 }
@@ -3463,6 +3467,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   }
   recent_look_vectors_[control_index] = CGPointZero;
   recent_look_motion_times_[control_index] = 0.0;
+  if (control_index < recent_look_publish_times_.size()) {
+    recent_look_publish_times_[control_index] = 0.0;
+  }
   recent_move_vectors_[control_index] = CGPointZero;
   recent_move_motion_times_[control_index] = 0.0;
 }
@@ -4496,30 +4503,28 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     }
   }
 
-  // Accumulate analog drag contributions across every control with a recent
-  // motion entry instead of picking only the freshest. Per-axis max-magnitude
-  // blending lets several controls contribute while still allowing the
-  // per-control hold/decay tail to keep low-FPS gameplay polls observing
-  // transient motions.
+  // Hand swipe-look travel to the HID driver, which consumes it once per
+  // emulated frame. Integrating on the sampling side keeps the turned angle
+  // proportional to finger travel and independent of frame pacing; a decaying
+  // pulse here loses travel whenever the guest polls slower than the overlay
+  // publishes.
   const float look_hold_seconds = TouchLookHoldSeconds();
   const NSUInteger look_state_count =
       MIN(control_count, static_cast<NSUInteger>(recent_look_motion_times_.size()));
-  CGPoint accumulated_right_thumb = CGPointZero;
   for (NSUInteger control_index = 0; control_index < look_state_count; ++control_index) {
     const CFTimeInterval motion_time = recent_look_motion_times_[control_index];
-    if (motion_time <= 0.0) {
+    if (motion_time <= 0.0 || control_index >= recent_look_publish_times_.size() ||
+        motion_time <= recent_look_publish_times_[control_index]) {
       continue;
     }
-    const CFTimeInterval look_motion_age = current_time - motion_time;
-    if (look_motion_age >= look_hold_seconds) {
-      continue;
-    }
-    const float decay =
-        std::clamp(1.0f - static_cast<float>(look_motion_age / look_hold_seconds), 0.0f, 1.0f);
+    recent_look_publish_times_[control_index] = motion_time;
     const CGPoint vector = recent_look_vectors_[control_index];
-    BlendMaxMagnitude(
-        CGPointMake(vector.x * decay * held_look_scale, vector.y * decay * held_look_scale),
-        &accumulated_right_thumb);
+    // The vector is the stick output for this sample; holding that stick for
+    // look_hold_seconds is the rotation the finger asked for. A held aim
+    // modifier scales the request.
+    runtime_model_->AddLookTravel(xe::hid::touch::IOSTouchPoint{
+        static_cast<float>(vector.x * look_hold_seconds * held_look_scale),
+        static_cast<float>(vector.y * look_hold_seconds * held_look_scale)});
   }
   const NSUInteger move_state_count =
       MIN(control_count, static_cast<NSUInteger>(recent_move_motion_times_.size()));
@@ -4544,19 +4549,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       any_left_swipe = true;
     }
   }
-  // Look output: max-magnitude blend swipe contribution with whatever the
-  // per-capture loop above already wrote (e.g. a MoveStick configured with
-  // action=kLook).
-  const int16_t swipe_rx =
-      xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.x));
-  const int16_t swipe_ry =
-      xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.y));
-  if (std::abs(static_cast<int>(swipe_rx)) > std::abs(static_cast<int>(state.thumb_rx))) {
-    state.thumb_rx = swipe_rx;
-  }
-  if (std::abs(static_cast<int>(swipe_ry)) > std::abs(static_cast<int>(state.thumb_ry))) {
-    state.thumb_ry = swipe_ry;
-  }
+  // Swipe look is added by the HID driver when it polls (see
+  // TouchInputDriver::GetState): it consumes the travel handed over above.
   // Move output via swipe (LookSwipeZone configured with action=kMove): only
   // override the per-capture left thumb if a swipe contribution actually
   // exists, so we don't stomp on a normal MoveStick capture.
@@ -4923,14 +4917,28 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   [self publishResolvedState];
 }
 
-- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)__unused event {
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
   if (!runtime_model_ || !gameplay_overlay_active_) {
     return;
   }
 
   const auto& controls = runtime_model_->layout().controls;
   const CFTimeInterval current_time = CACurrentMediaTime();
+  // The emulator can run slower than the touch screen. Walk every coalesced
+  // sample too; dropping them loses finger travel and makes the same gesture
+  // turn the camera by a different amount each time. While editing, a touch
+  // is only a drag handle, so the primary samples are enough.
+  NSMutableArray<UITouch*>* motion_touches = [NSMutableArray arrayWithCapacity:touches.count];
   for (UITouch* touch in touches) {
+    NSArray<UITouch*>* samples =
+        (event && !editing_controls_enabled_) ? [event coalescedTouchesForTouch:touch] : nil;
+    if (samples.count > 1) {
+      [motion_touches addObjectsFromArray:samples];
+    } else {
+      [motion_touches addObject:touch];
+    }
+  }
+  for (UITouch* touch in motion_touches) {
     if (editing_controls_enabled_ && edit_chrome_drag_active_ && touch == edit_chrome_drag_touch_) {
       xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
       if (!safe_area.IsEmpty()) {

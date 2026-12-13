@@ -51,6 +51,11 @@ IOSTouchPoint TouchSwipeLookVectorForDelta(IOSTouchPoint delta,
                                            float look_scale,
                                            float points_per_full_scale,
                                            float vertical_scale);
+// Converts accumulated swipe-look travel (in stick-seconds) into the right
+// thumb output for one emulated frame. `travel` is consumed in place. Output
+// stays zero while the accumulated travel is too small to clear the thumb
+// deadzone most games apply, so fine aim is delayed instead of discarded.
+IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds);
 IOSTouchComboSubzone ResolveTouchComboSubzone(
     const IOSTouchControlDefinition& control,
     const IOSTouchRect& resolved_frame, IOSTouchPoint point);
