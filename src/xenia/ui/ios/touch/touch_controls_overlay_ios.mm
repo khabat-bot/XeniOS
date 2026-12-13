@@ -4917,28 +4917,18 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   [self publishResolvedState];
 }
 
-- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
+- (void)touchesMoved:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)__unused event {
   if (!runtime_model_ || !gameplay_overlay_active_) {
     return;
   }
 
   const auto& controls = runtime_model_->layout().controls;
   const CFTimeInterval current_time = CACurrentMediaTime();
-  // The emulator can run slower than the touch screen. Walk every coalesced
-  // sample too; dropping them loses finger travel and makes the same gesture
-  // turn the camera by a different amount each time. While editing, a touch
-  // is only a drag handle, so the primary samples are enough.
-  NSMutableArray<UITouch*>* motion_touches = [NSMutableArray arrayWithCapacity:touches.count];
+  // Captures are keyed by the touch object the system delivered to touchesBegan.
+  // The objects from -[UIEvent coalescedTouchesForTouch:] are different samples,
+  // so walking them here found no capture and froze both the sticks and the look.
+  // The primary touch already carries the whole movement since the last event.
   for (UITouch* touch in touches) {
-    NSArray<UITouch*>* samples =
-        (event && !editing_controls_enabled_) ? [event coalescedTouchesForTouch:touch] : nil;
-    if (samples.count > 1) {
-      [motion_touches addObjectsFromArray:samples];
-    } else {
-      [motion_touches addObject:touch];
-    }
-  }
-  for (UITouch* touch in motion_touches) {
     if (editing_controls_enabled_ && edit_chrome_drag_active_ && touch == edit_chrome_drag_touch_) {
       xe::hid::touch::IOSTouchLayoutSpace safe_area = TouchSafeAreaSpaceForView(self);
       if (!safe_area.IsEmpty()) {

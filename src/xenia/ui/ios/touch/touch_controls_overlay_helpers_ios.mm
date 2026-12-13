@@ -25,20 +25,19 @@ DEFINE_bool(ios_touch_overlay, true,
             "Show the on-screen iOS touch controls during gameplay when no hardware controller is "
             "connected. Disable to remove the gameplay overlay while leaving the editor available.",
             "iOS");
-DEFINE_double(ios_touch_look_points_per_full_scale, 22.0,
-              "Points of swipe motion equivalent to one full second of full stick deflection. "
-              "Lower values make the camera swipe more sensitive; values below ~10 saturate on a "
-              "tiny flick and leave no room for fine aim.",
+DEFINE_double(ios_touch_look_points_per_full_scale, 12.0,
+              "Points of finger travel that give one full second of stick deflection, scaled by "
+              "Look Strength. Lower values make the camera swipe more sensitive; values below ~6 "
+              "leave no room for fine aim.",
               "iOS");
 DEFINE_double(ios_touch_look_vertical_scale, 1.20,
               "Extra multiplier for vertical swipe-look motion. Touch aiming often feels slower "
               "vertically because many games apply lower pitch sensitivity than yaw.",
               "iOS");
-DEFINE_double(ios_touch_look_hold_seconds, 0.02,
-              "Converts swipe-look travel into rotation: the rotation a sample asks for is its "
-              "travel divided by the swipe distance, times this value. The input driver applies it "
-              "once per emulated frame, so this only sets feel, not frame-rate sensitivity. Lower "
-              "values reduce camera tail.",
+DEFINE_double(ios_touch_look_hold_seconds, 0.05,
+              "Camera rotation one screen of travel asks for, in seconds of full stick: travel "
+              "divided by Swipe Distance, times this value. The input driver applies it once per "
+              "emulated frame, so this sets feel, not frame-rate sensitivity.",
               "iOS");
 DEFINE_double(ios_touch_button_tap_hold_seconds, 0.10,
               "How long tap-style touch buttons stay active so low-FPS gameplay polls can observe "
