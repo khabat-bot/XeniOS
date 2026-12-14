@@ -36,10 +36,12 @@ namespace {
 
 constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
 // Swipe look is also published as a persistent stick rate so a guest that polls
-// faster than the touch screen doesn't sample the gap between samples. The hold
-// covers those gaps; the rate then ramps to zero after the finger stops.
-constexpr float kSwipeLookHoldSeconds = 0.04f;
-constexpr float kSwipeLookReleaseSeconds = 0.02f;
+// faster than the touch screen doesn't sample the gap between samples. A touch
+// sample arrives about every 16 ms, so the rate only needs to outlive a couple
+// of those; after that it fades out quickly so the camera stops with the finger
+// instead of gliding on.
+constexpr float kSwipeLookHoldSeconds = 0.03f;
+constexpr float kSwipeLookReleaseSeconds = 0.08f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -4564,12 +4566,15 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
         control_index >= recent_look_rates_.size()) {
       continue;
     }
+    // Flat for the hold, then a quadratic fade so the last bit of a stop is
+    // short and the motion settles with the finger.
     float look_hold_scale = 1.0f;
     if (look_age > kSwipeLookHoldSeconds) {
-      look_hold_scale = std::clamp(
-          static_cast<float>(1.0 - (look_age - kSwipeLookHoldSeconds) /
-                                       kSwipeLookReleaseSeconds),
+      const float remaining = std::clamp(
+          1.0f - static_cast<float>((look_age - kSwipeLookHoldSeconds) /
+                                    kSwipeLookReleaseSeconds),
           0.0f, 1.0f);
+      look_hold_scale = remaining * remaining;
     }
     const CGPoint rate = recent_look_rates_[control_index];
     BlendMaxMagnitude(CGPointMake(rate.x * look_hold_scale * held_look_scale,
