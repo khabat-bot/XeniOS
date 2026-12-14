@@ -10,6 +10,7 @@
 #include "xenia/hid/touch/touch_layout_ios.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/hid/input.h"
@@ -168,6 +169,22 @@ TEST_CASE("Touch look travel turns into frame-rate independent stick output") {
   output = ConsumeTouchLookTravel(&travel, 1.0f / 120.0f);
   REQUIRE(output.x == Approx(0.6f));
   REQUIRE(travel.x == Approx(0.0f));
+
+  // A guest polling faster than 240 Hz must still consume travel. Dropping
+  // polls that close together while advancing the poll clock left the travel
+  // queued forever, so the aim did not move at a high frame rate and only
+  // kicked once the frame rate dropped.
+  travel = IOSTouchPoint{0.01f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 480.0f);
+  REQUIRE(output.x == Approx(1.0f));
+  REQUIRE(travel.x == Approx(0.01f - 1.0f / 480.0f));
+
+  // Repeated fast polls drain the queued travel instead of starving it.
+  for (int i = 0; i < 16; ++i) {
+    output = ConsumeTouchLookTravel(&travel, 1.0f / 480.0f);
+    REQUIRE(output.x >= 0.0f);
+  }
+  REQUIRE(std::hypot(travel.x, travel.y) < 1e-3f);
 
   // Travel too small to clear the in-game deadzone is held, not dropped.
   travel = IOSTouchPoint{0.001f, 0.0f};

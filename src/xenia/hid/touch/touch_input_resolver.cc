@@ -137,13 +137,17 @@ IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds) {
   if (!travel) {
     return IOSTouchPoint{};
   }
-  // Consecutive polls inside one emulated frame (host bookkeeping can poll
-  // twice) would turn a whole frame of travel into a one-frame spike. Leave
-  // it for the next real frame instead.
-  if (!(dt_seconds >= 1.0f / 240.0f)) {
+  // The guest decides how often it polls input, and some titles poll far more
+  // than once per emulated frame. Treating a poll sooner than 1/240 s as
+  // "nothing happened" left the travel untouched but still advanced the
+  // driver's poll clock, so a fast-polling guest never accumulated enough
+  // elapsed time and the camera did not move at all. Consume only the travel
+  // that fits in the actual elapsed time instead: frequent polls then deliver
+  // the same total rotation as sparse ones, just in smaller pieces.
+  if (!(dt_seconds > 0.0f) || !std::isfinite(dt_seconds)) {
     return IOSTouchPoint{};
   }
-  const float safe_dt = std::clamp(dt_seconds, 1.0f / 240.0f, 0.25f);
+  const float safe_dt = std::min(dt_seconds, kMaxTouchLookTravelSeconds);
   const float magnitude = std::hypot(travel->x, travel->y);
   if (magnitude <= 0.0f || !std::isfinite(magnitude)) {
     *travel = IOSTouchPoint{};
