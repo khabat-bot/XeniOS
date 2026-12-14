@@ -421,14 +421,13 @@ jobs:
             echo "::warning::No attestation key: this build-only IPA reports itself as self-built"
           fi
 
-          # An unattested build normally gets a random bundle identifier, so two
-          # test IPAs install side by side as two apps. Give the unattested
-          # builds of one repository a fixed identifier instead: a new test IPA
-          # then replaces the previous one on the device. Attested builds keep
-          # the official com.xenios.jp, so a real release is not affected.
+          # An unattested build normally gets a random bundle identifier, so
+          # test IPAs install side by side as separate apps. Use the official
+          # identifier for the test build too: then a new test IPA replaces the
+          # previous one on the device.
           bundle_id_args=()
           if [ -z "${XENIOS_BUILD_ATTESTATION_KEY}" ]; then
-            bundle_id_args=(--ios-bundle-id "com.xenios.${GITHUB_REPOSITORY_OWNER//[^A-Za-z0-9-]/-}")
+            bundle_id_args=(--ios-bundle-id "com.xenios.jp")
           fi
 
           ./tools/build_apple_release.sh \

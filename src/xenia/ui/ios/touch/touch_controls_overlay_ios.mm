@@ -35,6 +35,9 @@ DECLARE_bool(ios_touch_haptics);
 namespace {
 
 constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
+// Window in which a swipe keeps the right thumb stick deflected. It spans more
+// than one emulated frame so a slow guest poll still sees the look.
+constexpr CFTimeInterval kSwipeLookPulseSeconds = 0.12;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -4503,28 +4506,54 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     }
   }
 
-  // Hand swipe-look travel to the HID driver, which consumes it once per
-  // emulated frame. Integrating on the sampling side keeps the turned angle
-  // proportional to finger travel and independent of frame pacing; a decaying
-  // pulse here loses travel whenever the guest polls slower than the overlay
-  // publishes.
+  // Look output travels on two paths for the same swipe request:
+  //  * the finger travel goes to the HID driver, which consumes it once per
+  //    poll, so the turned angle follows travel and not frame pacing;
+  //  * a short decaying pulse goes into the resolved state, which is the same
+  //    channel the right stick uses, so the look also reaches a guest that
+  //    polls slower than the overlay publishes.
+  // The driver keeps the larger of the two, so they do not add up.
   const float look_hold_seconds = TouchLookHoldSeconds();
   const NSUInteger look_state_count =
       MIN(control_count, static_cast<NSUInteger>(recent_look_motion_times_.size()));
+  CGPoint accumulated_right_thumb = CGPointZero;
   for (NSUInteger control_index = 0; control_index < look_state_count; ++control_index) {
     const CFTimeInterval motion_time = recent_look_motion_times_[control_index];
-    if (motion_time <= 0.0 || control_index >= recent_look_publish_times_.size() ||
-        motion_time <= recent_look_publish_times_[control_index]) {
+    if (motion_time <= 0.0) {
       continue;
     }
-    recent_look_publish_times_[control_index] = motion_time;
     const CGPoint vector = recent_look_vectors_[control_index];
-    // The vector is the stick output for this sample; holding that stick for
-    // look_hold_seconds is the rotation the finger asked for. A held aim
-    // modifier scales the request.
-    runtime_model_->AddLookTravel(xe::hid::touch::IOSTouchPoint{
-        static_cast<float>(vector.x * look_hold_seconds * held_look_scale),
-        static_cast<float>(vector.y * look_hold_seconds * held_look_scale)});
+    if (control_index < recent_look_publish_times_.size() &&
+        motion_time > recent_look_publish_times_[control_index]) {
+      recent_look_publish_times_[control_index] = motion_time;
+      // The vector is the stick output for this sample; holding that stick for
+      // look_hold_seconds is the rotation the finger asked for. A held aim
+      // modifier scales the request.
+      runtime_model_->AddLookTravel(xe::hid::touch::IOSTouchPoint{
+          static_cast<float>(vector.x * look_hold_seconds * held_look_scale),
+          static_cast<float>(vector.y * look_hold_seconds * held_look_scale)});
+    }
+    const CFTimeInterval look_age = current_time - motion_time;
+    if (look_age >= kSwipeLookPulseSeconds) {
+      continue;
+    }
+    const float look_decay =
+        std::clamp(static_cast<float>(1.0 - look_age / kSwipeLookPulseSeconds), 0.0f, 1.0f);
+    BlendMaxMagnitude(CGPointMake(vector.x * look_decay * held_look_scale,
+                                 vector.y * look_decay * held_look_scale),
+                      &accumulated_right_thumb);
+  }
+  if (accumulated_right_thumb.x != 0.0 || accumulated_right_thumb.y != 0.0) {
+    const int16_t swipe_rx =
+        xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.x));
+    const int16_t swipe_ry =
+        xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.y));
+    if (std::abs(static_cast<int>(swipe_rx)) > std::abs(static_cast<int>(state.thumb_rx))) {
+      state.thumb_rx = swipe_rx;
+    }
+    if (std::abs(static_cast<int>(swipe_ry)) > std::abs(static_cast<int>(state.thumb_ry))) {
+      state.thumb_ry = swipe_ry;
+    }
   }
   const NSUInteger move_state_count =
       MIN(control_count, static_cast<NSUInteger>(recent_move_motion_times_.size()));
@@ -4606,7 +4635,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   };
   if (any_within(recent_action_press_times_, button_tap_hold_seconds) ||
       any_within(recent_secondary_press_times_, button_tap_hold_seconds) ||
-      any_within(recent_look_motion_times_, look_hold_seconds) ||
+      any_within(recent_look_motion_times_, kSwipeLookPulseSeconds) ||
       any_within(recent_move_motion_times_, look_hold_seconds)) {
     return YES;
   }
