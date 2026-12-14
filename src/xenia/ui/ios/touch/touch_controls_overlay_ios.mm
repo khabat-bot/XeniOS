@@ -35,6 +35,11 @@ DECLARE_bool(ios_touch_haptics);
 namespace {
 
 constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
+// Swipe look is also published as a persistent stick rate so a guest that polls
+// faster than the touch screen doesn't sample the gap between samples. The hold
+// covers those gaps; the rate then ramps to zero after the finger stops.
+constexpr float kSwipeLookHoldSeconds = 0.04f;
+constexpr float kSwipeLookReleaseSeconds = 0.02f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -869,6 +874,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   std::vector<CFTimeInterval> recent_secondary_press_times_;
   std::vector<CFTimeInterval> recent_secondary_candidate_times_;
   std::vector<CGPoint> recent_look_vectors_;
+  std::vector<CGPoint> recent_look_rates_;
   std::vector<CFTimeInterval> recent_look_motion_times_;
   std::vector<CFTimeInterval> recent_look_publish_times_;
   std::vector<CGPoint> recent_move_vectors_;
@@ -1551,6 +1557,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   recent_secondary_press_times_.clear();
   recent_secondary_candidate_times_.clear();
   recent_look_vectors_.clear();
+  recent_look_rates_.clear();
   recent_look_motion_times_.clear();
   recent_look_publish_times_.clear();
   recent_move_vectors_.clear();
@@ -1580,6 +1587,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   recent_secondary_press_times_.assign(controls.size(), 0.0);
   recent_secondary_candidate_times_.assign(controls.size(), 0.0);
   recent_look_vectors_.assign(controls.size(), CGPointZero);
+  recent_look_rates_.assign(controls.size(), CGPointZero);
   recent_look_motion_times_.assign(controls.size(), 0.0);
   recent_look_publish_times_.assign(controls.size(), 0.0);
   recent_move_vectors_.assign(controls.size(), CGPointZero);
@@ -3452,6 +3460,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
 - (void)clearLookMotionState {
   std::fill(recent_look_vectors_.begin(), recent_look_vectors_.end(), CGPointZero);
+  std::fill(recent_look_rates_.begin(), recent_look_rates_.end(), CGPointZero);
   std::fill(recent_look_motion_times_.begin(), recent_look_motion_times_.end(), 0.0);
   std::fill(recent_look_publish_times_.begin(), recent_look_publish_times_.end(), 0.0);
   std::fill(recent_move_vectors_.begin(), recent_move_vectors_.end(), CGPointZero);
@@ -3460,12 +3469,14 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
 
 - (void)clearLookMotionStateForControlIndex:(NSUInteger)control_index {
   if (control_index >= recent_look_vectors_.size() ||
+      control_index >= recent_look_rates_.size() ||
       control_index >= recent_look_motion_times_.size() ||
       control_index >= recent_move_vectors_.size() ||
       control_index >= recent_move_motion_times_.size()) {
     return;
   }
   recent_look_vectors_[control_index] = CGPointZero;
+  recent_look_rates_[control_index] = CGPointZero;
   recent_look_motion_times_[control_index] = 0.0;
   if (control_index < recent_look_publish_times_.size()) {
     recent_look_publish_times_[control_index] = 0.0;
@@ -3478,6 +3489,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                    output:(xe::hid::touch::IOSTouchAnalogOutput)output
           forControlIndex:(NSUInteger)control_index
                    atTime:(CFTimeInterval)current_time
+                  elapsed:(CFTimeInterval)elapsed_seconds
                    tuning:(const xe::hid::touch::IOSTouchAnalogTuning&)tuning {
   auto smooth_vector = [&](CGPoint previous_vector, CFTimeInterval previous_time) {
     const float smoothing = std::clamp(tuning.smoothing, 0.0f, 0.95f);
@@ -3493,15 +3505,30 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   };
 
   switch (output) {
-    case xe::hid::touch::IOSTouchAnalogOutput::kLook:
+    case xe::hid::touch::IOSTouchAnalogOutput::kLook: {
       if (control_index >= recent_look_vectors_.size() ||
+          control_index >= recent_look_rates_.size() ||
           control_index >= recent_look_motion_times_.size()) {
         return;
       }
-      recent_look_vectors_[control_index] = smooth_vector(recent_look_vectors_[control_index],
-                                                          recent_look_motion_times_[control_index]);
+      const CFTimeInterval previous_time = recent_look_motion_times_[control_index];
+      // Smooth the per-sample displacement, then also store the stick rate that
+      // delivers the same rotation over this sample's interval. The rate makes
+      // a held deflection independent of how fast the touch screen samples: at
+      // 120 Hz each sample moves half as far, but covers half the time, so the
+      // rate matches the 60 Hz one. The displacement itself still feeds the
+      // travel path, where distance (not rate) is the unit.
+      const CGPoint displacement =
+          smooth_vector(recent_look_vectors_[control_index], previous_time);
+      recent_look_vectors_[control_index] = displacement;
       recent_look_motion_times_[control_index] = current_time;
+      const float safe_interval = std::clamp(
+          static_cast<float>(elapsed_seconds), 1.0f / 240.0f, 0.25f);
+      const float rate_scale = TouchLookHoldSeconds() / safe_interval;
+      recent_look_rates_[control_index] =
+          CGPointMake(displacement.x * rate_scale, displacement.y * rate_scale);
       return;
+    }
     case xe::hid::touch::IOSTouchAnalogOutput::kMove:
       if (control_index >= recent_move_vectors_.size() ||
           control_index >= recent_move_motion_times_.size()) {
@@ -4503,30 +4530,63 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     }
   }
 
-  // Swipe look is handed to the HID driver as finger travel and turned into
-  // right-stick output once per poll (see TouchInputDriver::GetState).
-  // Integrating raw travel keeps the turned angle proportional to how far the
-  // finger moved, independent of both the touch sample rate and the guest's
-  // poll rate. Publishing a stick pulse here as well made the same swipe
-  // stronger or weaker with the frame rate (a higher rate means a smaller
-  // delta per sample), which is what made the aim inconsistent.
+  // Swipe look travels on two channels, both derived from the same finger
+  // motion so they never add up (the driver keeps the larger value):
+  //  * finger travel goes to the HID driver, which turns it into stick output on
+  //    its polls, so the turned angle follows distance, not poll pacing;
+  //  * the per-sample rate is also published as a short-held right stick value
+  //    in the resolved state, so a guest that polls faster than the touch screen
+  //    doesn't sample the gap between touch samples. The rate is the distance
+  //    divided by the sample's real interval, so it is the same at 60 and 120 Hz
+  //    rather than halving when the screen samples twice as often.
   const float look_hold_seconds = TouchLookHoldSeconds();
   const NSUInteger look_state_count =
       MIN(control_count, static_cast<NSUInteger>(recent_look_motion_times_.size()));
+  CGPoint accumulated_right_thumb = CGPointZero;
   for (NSUInteger control_index = 0; control_index < look_state_count; ++control_index) {
     const CFTimeInterval motion_time = recent_look_motion_times_[control_index];
-    if (motion_time <= 0.0 || control_index >= recent_look_publish_times_.size() ||
-        motion_time <= recent_look_publish_times_[control_index]) {
+    if (motion_time <= 0.0) {
       continue;
     }
-    recent_look_publish_times_[control_index] = motion_time;
-    const CGPoint vector = recent_look_vectors_[control_index];
-    // The vector is the stick output for this sample; holding that stick for
-    // look_hold_seconds is the rotation the finger asked for. A held aim
-    // modifier scales the request.
-    runtime_model_->AddLookTravel(xe::hid::touch::IOSTouchPoint{
-        static_cast<float>(vector.x * look_hold_seconds * held_look_scale),
-        static_cast<float>(vector.y * look_hold_seconds * held_look_scale)});
+    if (control_index < recent_look_publish_times_.size() &&
+        motion_time > recent_look_publish_times_[control_index]) {
+      recent_look_publish_times_[control_index] = motion_time;
+      const CGPoint vector = recent_look_vectors_[control_index];
+      // The vector is the stick output for this sample; holding that stick for
+      // look_hold_seconds is the rotation the finger asked for. A held aim
+      // modifier scales the request.
+      runtime_model_->AddLookTravel(xe::hid::touch::IOSTouchPoint{
+          static_cast<float>(vector.x * look_hold_seconds * held_look_scale),
+          static_cast<float>(vector.y * look_hold_seconds * held_look_scale)});
+    }
+    const CFTimeInterval look_age = current_time - motion_time;
+    if (look_age >= kSwipeLookHoldSeconds + kSwipeLookReleaseSeconds ||
+        control_index >= recent_look_rates_.size()) {
+      continue;
+    }
+    float look_hold_scale = 1.0f;
+    if (look_age > kSwipeLookHoldSeconds) {
+      look_hold_scale = std::clamp(
+          static_cast<float>(1.0 - (look_age - kSwipeLookHoldSeconds) /
+                                       kSwipeLookReleaseSeconds),
+          0.0f, 1.0f);
+    }
+    const CGPoint rate = recent_look_rates_[control_index];
+    BlendMaxMagnitude(CGPointMake(rate.x * look_hold_scale * held_look_scale,
+                                  rate.y * look_hold_scale * held_look_scale),
+                      &accumulated_right_thumb);
+  }
+  if (accumulated_right_thumb.x != 0.0 || accumulated_right_thumb.y != 0.0) {
+    const int16_t held_rx =
+        xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.x));
+    const int16_t held_ry =
+        xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.y));
+    if (std::abs(static_cast<int>(held_rx)) > std::abs(static_cast<int>(state.thumb_rx))) {
+      state.thumb_rx = held_rx;
+    }
+    if (std::abs(static_cast<int>(held_ry)) > std::abs(static_cast<int>(state.thumb_ry))) {
+      state.thumb_ry = held_ry;
+    }
   }
   const NSUInteger move_state_count =
       MIN(control_count, static_cast<NSUInteger>(recent_move_motion_times_.size()));
@@ -4606,11 +4666,13 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     }
     return false;
   };
-  // Swipe look has no time-based tail: the HID driver drains the handed-over
-  // travel on its own polls. Only button/move holds need the link to keep
-  // ticking after the finger lifts.
+  // The held look rate needs the link to keep ticking while it ramps out after
+  // the finger lifts; the travel path is drained by the HID driver on its own
+  // polls and needs nothing here.
   if (any_within(recent_action_press_times_, button_tap_hold_seconds) ||
       any_within(recent_secondary_press_times_, button_tap_hold_seconds) ||
+      any_within(recent_look_motion_times_,
+                 kSwipeLookHoldSeconds + kSwipeLookReleaseSeconds) ||
       any_within(recent_move_motion_times_, look_hold_seconds)) {
     return YES;
   }
@@ -4998,6 +5060,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                      output:primary_output
             forControlIndex:capture_it->control_index
                      atTime:current_time
+                    elapsed:elapsed_seconds
                      tuning:control.analog_tuning];
     }
     if (secondary_behavior_state.active &&
@@ -5007,6 +5070,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                        output:secondary_behavior_state.analog_output
               forControlIndex:capture_it->control_index
                        atTime:current_time
+                      elapsed:elapsed_seconds
                        tuning:secondary_behavior_state.analog_tuning];
     }
     capture_it->current_point = new_point;
