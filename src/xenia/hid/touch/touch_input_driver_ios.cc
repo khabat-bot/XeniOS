@@ -319,6 +319,26 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   last_look_poll_time_ = now;
   has_look_poll_time_ = true;
   const IOSTouchPoint look = runtime_model_->ConsumeLookTravel(look_dt);
+  // Temporary diagnostics for the swipe-look coast investigation.
+  {
+    static uint64_t diag_polls = 0;
+    static int diag_state = 0;
+    ++diag_polls;
+    const int held_x = int(state.thumb_rx);
+    const int held_y = int(state.thumb_ry);
+    const float look_mag = std::hypot(look.x, look.y);
+    if (held_x != 0 || held_y != 0 || look_mag > 0.0f) {
+      const bool active = (held_x != 0 || held_y != 0) || look_mag > 0.0f;
+      if (active != diag_state || diag_polls % 20 == 0) {
+        XELOGI("swipe-diag: poll={} dt={:.4f} held=({},{}) look=({:.3f},{:.3f})",
+               diag_polls, look_dt, held_x, held_y, look.x, look.y);
+      }
+      diag_state = active ? 1 : 0;
+    } else if (diag_state) {
+      XELOGI("swipe-diag: poll={} dt={:.4f} idle", diag_polls, look_dt);
+      diag_state = 0;
+    }
+  }
   const int16_t look_rx = TouchAxisFromUnit(look.x);
   const int16_t look_ry = TouchAxisFromUnit(look.y);
   // Keep a larger per-capture output (e.g. a MoveStick configured to drive the
