@@ -1,0 +1,99 @@
+# Codemagic configuration for XeniOS iOS test builds.
+#
+# Builds an unsigned IPA with the official bundle identifier so a new test
+# build replaces the previous one on the device. The iOS app needs the iOS 27
+# SDK, so the build selects Xcode 27 when the machine has it.
+
+workflows:
+  ios-test-ipa:
+    name: XeniOS iOS test IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 120
+    environment:
+      xcode: latest
+      vars:
+        XENIA_SHADER_CC: $CM_BUILD_DIR/build-host/xenia-shader-cc
+    triggering:
+      events: []
+    scripts:
+      - name: Select Xcode 27
+        script: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_27*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -z "${xcode}" ]; then
+            echo "No Xcode 27 on this machine. Installed:"
+            ls -d /Applications/Xcode*.app || true
+            xcodebuild -version
+            exit 1
+          fi
+          sudo xcode-select -s "${xcode}"
+          xcodebuild -version
+
+      - name: Install Metal Toolchain
+        script: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if sudo xcodebuild -downloadComponent MetalToolchain; then
+              exit 0
+            fi
+            if [ "${attempt}" -lt 5 ]; then
+              sleep $((attempt * 30))
+            fi
+          done
+          echo "Metal toolchain download failed after 5 attempts"
+          exit 1
+
+      - name: Install build tools
+        script: |
+          set -euo pipefail
+          for tool in cmake ninja python3; do
+            command -v "${tool}" >/dev/null || brew install "${tool}"
+          done
+
+      - name: Fetch submodules and data
+        script: |
+          set -euo pipefail
+          jobs="$(sysctl -n hw.ncpu)"
+          git submodule update --init --depth=1 -j"${jobs}" \
+            $(grep -oE 'path = .+' .gitmodules | sed 's/path = //' \
+              | grep -Ev '^(third_party/DirectXShaderCompiler|third_party/mesa)$')
+          git submodule update --init --recursive --depth=1 -j"${jobs}" third_party/wxWidgets
+          ./xenia-build.py slang
+          ./xenia-build.py fetchdata
+
+      - name: Build the host shader tool
+        script: |
+          set -euo pipefail
+          cmake -S . -B build-host -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-host --target xenia-shader-cc
+          test -x "${XENIA_SHADER_CC}"
+
+      - name: Configure the iOS build
+        script: |
+          set -euo pipefail
+          mkdir -p build-ios/lto-objects
+          cmake -S . -B build-ios -G "Ninja Multi-Config" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,-object_path_lto,${CM_BUILD_DIR}/build-ios/lto-objects" \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT=iphoneos \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=26.0 \
+            -DCMAKE_CONFIGURATION_TYPES=Release \
+            -DXENIA_BUILD_IOS_TRACE_APP=OFF \
+            -DXENIA_IOS_COMPATIBILITY_DATA_DIR="${CM_BUILD_DIR}/build/data_repos/game-compatibility" \
+            -DXENIA_IOS_HOST_SHADER_COMPILER="${XENIA_SHADER_CC}"
+
+      - name: Build and package the IPA
+        script: |
+          set -euo pipefail
+          ./tools/build_apple_release.sh \
+            --ios-build-dir build-ios \
+            --out scratch/artifacts \
+            --channel release \
+            --stage stable \
+            --ios-bundle-id com.xenios.jp
+          test -f scratch/artifacts/xenios_ios_iphone_ipad.ipa
+
+    artifacts:
+      - scratch/artifacts/*.ipa
+      - scratch/artifacts/symbols/*.bin
