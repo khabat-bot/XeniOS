@@ -35,9 +35,14 @@ DECLARE_bool(ios_touch_haptics);
 namespace {
 
 constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
-// Window in which a swipe keeps the right thumb stick deflected. It spans more
-// than one emulated frame so a slow guest poll still sees the look.
-constexpr CFTimeInterval kSwipeLookPulseSeconds = 0.12;
+// Window in which a swipe keeps the right thumb stick deflected: the newest
+// look sample holds the stick at full value, then it ramps to zero. The hold
+// spans several touch samples, so a guest that polls faster than the touch
+// screen receives a steady deflection instead of a gap of zeroes between
+// samples. A decay from the first sample instead made the aim disappear at a
+// high frame rate and only kick at a low one.
+constexpr CFTimeInterval kSwipeLookHoldSeconds = 0.05;
+constexpr CFTimeInterval kSwipeLookReleaseSeconds = 0.05;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -4509,9 +4514,10 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   // Look output travels on two paths for the same swipe request:
   //  * the finger travel goes to the HID driver, which consumes it once per
   //    poll, so the turned angle follows travel and not frame pacing;
-  //  * a short decaying pulse goes into the resolved state, which is the same
-  //    channel the right stick uses, so the look also reaches a guest that
-  //    polls slower than the overlay publishes.
+  //  * the newest sample also sets the right thumb stick in the resolved
+  //    state and holds it for kSwipeLookHoldSeconds, which is the same channel
+  //    the stick itself uses. The hold covers the frames between touch
+  //    samples, so a guest that polls fast sees a steady deflection.
   // The driver keeps the larger of the two, so they do not add up.
   const float look_hold_seconds = TouchLookHoldSeconds();
   const NSUInteger look_state_count =
@@ -4534,13 +4540,17 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
           static_cast<float>(vector.y * look_hold_seconds * held_look_scale)});
     }
     const CFTimeInterval look_age = current_time - motion_time;
-    if (look_age >= kSwipeLookPulseSeconds) {
+    if (look_age >= kSwipeLookHoldSeconds + kSwipeLookReleaseSeconds) {
       continue;
     }
-    const float look_decay =
-        std::clamp(static_cast<float>(1.0 - look_age / kSwipeLookPulseSeconds), 0.0f, 1.0f);
-    BlendMaxMagnitude(CGPointMake(vector.x * look_decay * held_look_scale,
-                                 vector.y * look_decay * held_look_scale),
+    float hold_scale = 1.0f;
+    if (look_age > kSwipeLookHoldSeconds) {
+      hold_scale = std::clamp(static_cast<float>(1.0 - (look_age - kSwipeLookHoldSeconds) /
+                                                    kSwipeLookReleaseSeconds),
+                              0.0f, 1.0f);
+    }
+    BlendMaxMagnitude(CGPointMake(vector.x * hold_scale * held_look_scale,
+                                 vector.y * hold_scale * held_look_scale),
                       &accumulated_right_thumb);
   }
   if (accumulated_right_thumb.x != 0.0 || accumulated_right_thumb.y != 0.0) {
@@ -4635,7 +4645,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   };
   if (any_within(recent_action_press_times_, button_tap_hold_seconds) ||
       any_within(recent_secondary_press_times_, button_tap_hold_seconds) ||
-      any_within(recent_look_motion_times_, kSwipeLookPulseSeconds) ||
+      any_within(recent_look_motion_times_,
+                 kSwipeLookHoldSeconds + kSwipeLookReleaseSeconds) ||
       any_within(recent_move_motion_times_, look_hold_seconds)) {
     return YES;
   }
