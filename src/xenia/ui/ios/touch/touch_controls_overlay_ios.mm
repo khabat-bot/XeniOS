@@ -61,6 +61,8 @@ constexpr float kSwipeLookMinStick = 0.26f;
 // so a resting thumb's tiny jitter does not get lifted to the minimum stick
 // above and drift the camera.
 constexpr float kSwipeLookMinRate = 0.02f;
+// Value of ios_touch_look_hold_seconds that means 1.0x Look Strength.
+constexpr float kSwipeLookStrengthSeconds = 0.05f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -3539,7 +3541,11 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       // piles up behind the finger.
       const float safe_interval = std::clamp(
           static_cast<float>(elapsed_seconds), 1.0f / 240.0f, 0.25f);
-      const float rate_scale = kSwipeLookFullRateSeconds / safe_interval;
+      // Look Strength (ios_touch_look_hold_seconds, 0.05 s = 1.0x) scales the
+      // rate, so the Settings slider still changes the swipe look speed.
+      const float look_strength = TouchLookHoldSeconds() / kSwipeLookStrengthSeconds;
+      const float rate_scale =
+          kSwipeLookFullRateSeconds * look_strength / safe_interval;
       const CGPoint sample_rate =
           CGPointMake(recent_look_vectors_[control_index].x * rate_scale,
                       recent_look_vectors_[control_index].y * rate_scale);

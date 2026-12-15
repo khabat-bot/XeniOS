@@ -35,8 +35,9 @@ DEFINE_double(ios_touch_look_vertical_scale, 1.20,
               "vertically because many games apply lower pitch sensitivity than yaw.",
               "iOS");
 DEFINE_double(ios_touch_look_hold_seconds, 0.05,
-              "How long a swipe Move zone keeps its last output, and the gap after which the "
-              "look smoothing starts fresh instead of blending with the last sample.",
+              "Look Strength: scales swipe-look speed (0.05 s is 1.0x). Also how long a "
+              "swipe Move zone keeps its last output, and the gap after which the look "
+              "smoothing starts fresh instead of blending with the last sample.",
               "iOS");
 DEFINE_double(ios_touch_button_tap_hold_seconds, 0.10,
               "How long tap-style touch buttons stay active so low-FPS gameplay polls can observe "
