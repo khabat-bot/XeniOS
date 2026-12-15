@@ -41,25 +41,21 @@ constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
 // short so the camera settles as soon as the finger does.
 constexpr float kSwipeLookHoldSeconds = 0.035f;
 constexpr float kSwipeLookReleaseSeconds = 0.04f;
-// Finger stiffness that gives a full right-stick deflection. The look vector is
-// points of travel per Swipe Distance (12 pt by default), so one full-stick
-// second per kSwipeLookFullRateSeconds of travel means full deflection at
-// 12 pt / (1/60 s) = 720 pt/s. The old 0.05 s factor saturated the stick at
-// 240 pt/s, which every real swipe passed, so the camera ran at one fixed
-// speed and small speed changes around the edge of the deadzone did nothing.
+// The look vector is points of travel per Swipe Distance (12 pt by default),
+// so one full-stick second per kSwipeLookFullRateSeconds of travel gives a
+// look rate of 1.0 at 12 pt / (1/60 s) = 720 pt/s at 1.0x Look Strength.
 constexpr float kSwipeLookFullRateSeconds = 1.0f / 60.0f;
 // Time constant for the look rate average. Long enough to steady the 8-16 ms
-// touch sample jitter, short enough that a flick still answers at once.
+// touch sample jitter, short enough that a flick still answers at once. The
+// average is linear, so it does not change the total camera turn of a swipe.
 constexpr float kSwipeLookRateSmoothingSeconds = 0.03f;
-// Smallest right-stick magnitude a swipe look publishes. Xbox 360 games ignore
-// right-thumb values below their own deadzone (~0.2-0.25), so a slow swipe
-// (under ~160 pt/s) gave a stick value below that and the camera did not move
-// at all. Any swipe with real speed now starts just above that deadzone, and
-// faster swipes still grow smoothly up to full deflection.
-constexpr float kSwipeLookMinStick = 0.26f;
+// The game ignores right-stick values below its own deadzone (0.2 in CoD WaW,
+// BO1 and BO2). The published stick is mapped above that deadzone so the
+// game's turn speed is linear in the look rate: the camera turns by the same
+// angle per point of finger travel at any swipe speed.
+constexpr float kSwipeLookGameDeadzone = 0.20f;
 // Swipe speeds below this rate (about 15 pt/s) are treated as no look at all,
-// so a resting thumb's tiny jitter does not get lifted to the minimum stick
-// above and drift the camera.
+// so a resting thumb's tiny jitter does not drift the camera.
 constexpr float kSwipeLookMinRate = 0.02f;
 // Value of ios_touch_look_hold_seconds that means 1.0x Look Strength.
 constexpr float kSwipeLookStrengthSeconds = 0.05f;
@@ -3590,13 +3586,10 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                                      (sample_rate.x - recent_look_rates_[control_index].x) * blend,
                                  recent_look_rates_[control_index].y +
                                      (sample_rate.y - recent_look_rates_[control_index].y) * blend);
-      // Drop rates too small to be a real swipe. The lift that keeps the stick
-      // above the game's own deadzone happens at publish time, after the held
-      // look scale (for example aim-down-sights), so that scale cannot pull a
-      // slow swipe back under the deadzone. `rate` already includes Look
+      // Drop rates too small to be a real swipe. `rate` already includes Look
       // Strength, so scale the cutoff with it: the cutoff is a finger speed,
-      // and a high Look Strength must not turn resting thumb jitter into a
-      // lifted 0.26 stick that drifts the camera.
+      // and a high Look Strength must not turn resting thumb jitter into
+      // camera drift.
       if (std::hypot(rate.x, rate.y) < kSwipeLookMinRate * look_strength) {
         rate = CGPointZero;
       }
@@ -4634,16 +4627,18 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       look_hold_scale = remaining * remaining;
     }
     CGPoint rate = recent_look_rates_[control_index];
-    // Apply the held look scale (for example aim-down-sights) first, then lift
-    // any real value above the game's right-stick deadzone so slow swipes
-    // still move the camera. The release tail fades to zero and is not lifted,
-    // so the camera stops when the finger stops.
+    // The held look scale (for example aim-down-sights) scales the turn speed.
+    // The release tail fades the turn speed to zero, so the camera stops when
+    // the finger stops. The turn speed is then moved above the game's own
+    // stick deadzone, so the game turns in linear proportion to the rate and a
+    // slow swipe turns as far as its travel says, not more.
     const float rate_magnitude = std::hypot(rate.x, rate.y);
     if (rate_magnitude > 0.0f) {
-      const float scaled_magnitude = std::min(rate_magnitude * held_look_scale, 1.0f);
+      const float output_magnitude =
+          std::min(rate_magnitude * held_look_scale, 1.0f) * look_hold_scale;
       const float stick_magnitude =
-          kSwipeLookMinStick + (1.0f - kSwipeLookMinStick) * scaled_magnitude;
-      const float scale = stick_magnitude * look_hold_scale / rate_magnitude;
+          kSwipeLookGameDeadzone + (1.0f - kSwipeLookGameDeadzone) * output_magnitude;
+      const float scale = stick_magnitude / rate_magnitude;
       rate.x *= scale;
       rate.y *= scale;
     }

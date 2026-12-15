@@ -526,8 +526,8 @@ static std::vector<IOSConfigSection> BuildControlsSections() {
                    1.0, 48.0, 0.5, "Short", "Long");
   AddSliderSetting(look.items, "ios_touch_look_vertical_scale", "Vertical Speed", "\xC3\x97",
                    0.5, 3.0, 0.1, "Slower", "Faster");
-  AddDoubleSetting(look.items, "ios_touch_look_hold_seconds", "Look Strength", "", "x", 0.005,
-                   0.1, 0.005);
+  AddDoubleSetting(look.items, "ios_touch_look_hold_seconds", "Look Strength", "", "x", 0.02, 0.1,
+                   0.005);
   PushIfNotEmpty(sections, std::move(look));
 
   IOSConfigSection low_fps;
