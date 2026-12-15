@@ -3499,7 +3499,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   };
 
   switch (output) {
-    case xe::hid::touch::IOSTouchAnalogOutput::kLook:
+    case xe::hid::touch::IOSTouchAnalogOutput::kLook: {
       if (control_index >= recent_look_vectors_.size() ||
           control_index >= recent_look_rates_.size() ||
           control_index >= recent_look_motion_times_.size()) {
@@ -3520,6 +3520,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
           CGPointMake(recent_look_vectors_[control_index].x * rate_scale,
                       recent_look_vectors_[control_index].y * rate_scale);
       return;
+    }
     case xe::hid::touch::IOSTouchAnalogOutput::kMove:
       if (control_index >= recent_move_vectors_.size() ||
           control_index >= recent_move_motion_times_.size()) {
