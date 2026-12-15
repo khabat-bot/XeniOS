@@ -41,6 +41,16 @@ constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
 // short so the camera settles as soon as the finger does.
 constexpr float kSwipeLookHoldSeconds = 0.035f;
 constexpr float kSwipeLookReleaseSeconds = 0.04f;
+// Finger stiffness that gives a full right-stick deflection. The look vector is
+// points of travel per Swipe Distance (12 pt by default), so one full-stick
+// second per kSwipeLookFullRateSeconds of travel means full deflection at
+// 12 pt / (1/60 s) = 720 pt/s. The old 0.05 s factor saturated the stick at
+// 240 pt/s, which every real swipe passed, so the camera ran at one fixed
+// speed and small speed changes around the edge of the deadzone did nothing.
+constexpr float kSwipeLookFullRateSeconds = 1.0f / 60.0f;
+// Time constant for the look rate average. Long enough to steady the 8-16 ms
+// touch sample jitter, short enough that a flick still answers at once.
+constexpr float kSwipeLookRateSmoothingSeconds = 0.03f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -3509,8 +3519,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       recent_look_vectors_[control_index] = smooth_vector(recent_look_vectors_[control_index],
                                                           previous_time);
       recent_look_motion_times_[control_index] = current_time;
-      // The rate the right stick should sit at to turn the same amount over
-      // this sample's interval that the finger asked for with Look Strength.
+      // The rate the right stick should sit at for this sample: points of
+      // travel per Swipe Distance, scaled to a rate by the sample interval.
       // Smoothed over time: touch delivery timing jitters, so a single small
       // or large delta would make the camera speed flicker between slow and
       // fast. Publishing the smoothed rate as a short hold also keeps a guest
@@ -3519,12 +3529,10 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       // piles up behind the finger.
       const float safe_interval = std::clamp(
           static_cast<float>(elapsed_seconds), 1.0f / 240.0f, 0.25f);
-      const float rate_scale = TouchLookHoldSeconds() / safe_interval;
+      const float rate_scale = kSwipeLookFullRateSeconds / safe_interval;
       const CGPoint sample_rate =
           CGPointMake(recent_look_vectors_[control_index].x * rate_scale,
                       recent_look_vectors_[control_index].y * rate_scale);
-      // Time constant ~12 ms: enough to average the 8-16 ms sample jitter,
-      // short enough that a quick flick still reaches full speed at once.
       // After a pause (a new swipe starting) the old rate is stale, so start
       // from this sample instead.
       const bool fresh_swipe =
@@ -3533,7 +3541,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       const float blend = fresh_swipe
                               ? 1.0f
                               : std::clamp(static_cast<float>(elapsed_seconds) /
-                                               (0.012f + static_cast<float>(elapsed_seconds)),
+                                               (kSwipeLookRateSmoothingSeconds +
+                                                static_cast<float>(elapsed_seconds)),
                                            0.0f, 1.0f);
       recent_look_rates_[control_index] =
           CGPointMake(recent_look_rates_[control_index].x +
