@@ -92,6 +92,7 @@ jobs:
     outputs:
       channel: "${{ steps.channel.outputs.channel }}"
       publish: "${{ steps.channel.outputs.publish }}"
+      build_macos: "${{ steps.channel.outputs.publish }}"
       stage: "${{ steps.metadata.outputs.stage }}"
       version: "${{ steps.metadata.outputs.version }}"
       build_number: "${{ steps.metadata.outputs.build_number }}"
@@ -469,6 +470,8 @@ jobs:
     name: Build macOS Apple Silicon
     needs:
       - resolve-metadata
+    # Build-only runs (ci/** pushes, publish off) only need the test IPA.
+    if: "${{ needs.resolve-metadata.outputs.build_macos == 'true' }}"
     # Same image as the iOS job, so both platforms build with the same Xcode.
     runs-on: xcode-27
     timeout-minutes: 360
