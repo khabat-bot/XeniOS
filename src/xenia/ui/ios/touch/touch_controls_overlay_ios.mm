@@ -142,8 +142,7 @@ CGPoint TouchAnalogVectorForDelta(CGPoint delta, CFTimeInterval elapsed_seconds,
     effective_tuning.response_curve = 1.0f;
     effective_tuning.max_output = 1.0f;
   }
-  return ApplyTouchAnalogTuningWithVelocity(SwipeLookVectorForDelta(delta, 1.0f),
-                                            effective_tuning,
+  return ApplyTouchAnalogTuningWithVelocity(SwipeLookVectorForDelta(delta, 1.0f), effective_tuning,
                                             velocity_full_scales_per_second);
 }
 
@@ -3556,11 +3555,9 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       // Look Strength (ios_touch_look_hold_seconds, 0.05 s = 1.0x) scales the
       // rate, so the Settings slider still changes the swipe look speed.
       const float look_strength = TouchLookHoldSeconds() / kSwipeLookStrengthSeconds;
-      const float rate_scale =
-          kSwipeLookFullRateSeconds * look_strength / safe_interval;
-      CGPoint sample_rate =
-          CGPointMake(recent_look_vectors_[control_index].x * rate_scale,
-                      recent_look_vectors_[control_index].y * rate_scale);
+      const float rate_scale = kSwipeLookFullRateSeconds * look_strength / safe_interval;
+      CGPoint sample_rate = CGPointMake(recent_look_vectors_[control_index].x * rate_scale,
+                                        recent_look_vectors_[control_index].y * rate_scale);
       // Apply the look zone's deadzone to the rate (speed), not to one
       // sample's displacement. A per-sample deadzone killed slow swipes
       // because a single 120 Hz sample is small even at a real speed. The
@@ -3571,9 +3568,8 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       if (raw_magnitude <= deadzone || raw_magnitude <= 0.0f) {
         sample_rate = CGPointZero;
       } else {
-        float magnitude = std::clamp((raw_magnitude - deadzone) /
-                                         std::max(1.0f - deadzone, 0.001f),
-                                     0.0f, 1.0f);
+        float magnitude =
+            std::clamp((raw_magnitude - deadzone) / std::max(1.0f - deadzone, 0.001f), 0.0f, 1.0f);
         magnitude = std::pow(magnitude, std::clamp(tuning.response_curve, 0.25f, 4.0f));
         magnitude = std::min(magnitude, std::clamp(tuning.max_output, 0.1f, 1.0f));
         const float magnitude_scale = magnitude / raw_magnitude;
@@ -3585,17 +3581,15 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       const bool fresh_swipe =
           previous_time <= 0.0 ||
           current_time - previous_time >= kSwipeLookHoldSeconds + kSwipeLookReleaseSeconds;
-      const float blend = fresh_swipe
-                              ? 1.0f
-                              : std::clamp(static_cast<float>(elapsed_seconds) /
-                                               (kSwipeLookRateSmoothingSeconds +
-                                                static_cast<float>(elapsed_seconds)),
-                                           0.0f, 1.0f);
-      CGPoint rate =
-          CGPointMake(recent_look_rates_[control_index].x +
-                          (sample_rate.x - recent_look_rates_[control_index].x) * blend,
-                      recent_look_rates_[control_index].y +
-                          (sample_rate.y - recent_look_rates_[control_index].y) * blend);
+      const float blend = fresh_swipe ? 1.0f
+                                      : std::clamp(static_cast<float>(elapsed_seconds) /
+                                                       (kSwipeLookRateSmoothingSeconds +
+                                                        static_cast<float>(elapsed_seconds)),
+                                                   0.0f, 1.0f);
+      CGPoint rate = CGPointMake(recent_look_rates_[control_index].x +
+                                     (sample_rate.x - recent_look_rates_[control_index].x) * blend,
+                                 recent_look_rates_[control_index].y +
+                                     (sample_rate.y - recent_look_rates_[control_index].y) * blend);
       // Drop rates too small to be a real swipe. The lift that keeps the stick
       // above the game's own deadzone happens at publish time, after the held
       // look scale (for example aim-down-sights), so that scale cannot pull a
@@ -4643,8 +4637,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     // so the camera stops when the finger stops.
     const float rate_magnitude = std::hypot(rate.x, rate.y);
     if (rate_magnitude > 0.0f) {
-      const float scaled_magnitude =
-          std::min(rate_magnitude * held_look_scale, 1.0f);
+      const float scaled_magnitude = std::min(rate_magnitude * held_look_scale, 1.0f);
       const float stick_magnitude =
           kSwipeLookMinStick + (1.0f - kSwipeLookMinStick) * scaled_magnitude;
       const float scale = stick_magnitude * look_hold_scale / rate_magnitude;
@@ -5145,20 +5138,19 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
         std::max(touch_time - capture_it->last_touch_time, 1.0 / 240.0);
     const xe::hid::touch::IOSTouchAnalogOutput primary_output = EffectiveControlDragOutput(control);
     if (primary_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-      [self
-          storeAnalogMotion:TouchAnalogVectorForDelta(delta, elapsed_seconds, control.analog_tuning,
-                                                      primary_output)
-                     output:primary_output
-            forControlIndex:capture_it->control_index
-                     atTime:current_time
-                    elapsed:elapsed_seconds
-                     tuning:control.analog_tuning];
+      [self storeAnalogMotion:TouchAnalogVectorForDelta(delta, elapsed_seconds,
+                                                        control.analog_tuning, primary_output)
+                       output:primary_output
+              forControlIndex:capture_it->control_index
+                       atTime:current_time
+                      elapsed:elapsed_seconds
+                       tuning:control.analog_tuning];
     }
     if (secondary_behavior_state.active &&
         secondary_behavior_state.analog_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
-      [self storeAnalogMotion:TouchAnalogVectorForDelta(
-                                 delta, elapsed_seconds, secondary_behavior_state.analog_tuning,
-                                 secondary_behavior_state.analog_output)
+      [self storeAnalogMotion:TouchAnalogVectorForDelta(delta, elapsed_seconds,
+                                                        secondary_behavior_state.analog_tuning,
+                                                        secondary_behavior_state.analog_output)
                        output:secondary_behavior_state.analog_output
               forControlIndex:capture_it->control_index
                        atTime:current_time
