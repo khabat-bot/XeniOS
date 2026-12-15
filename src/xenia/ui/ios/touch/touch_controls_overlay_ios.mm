@@ -3593,8 +3593,11 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       // Drop rates too small to be a real swipe. The lift that keeps the stick
       // above the game's own deadzone happens at publish time, after the held
       // look scale (for example aim-down-sights), so that scale cannot pull a
-      // slow swipe back under the deadzone.
-      if (std::hypot(rate.x, rate.y) < kSwipeLookMinRate) {
+      // slow swipe back under the deadzone. `rate` already includes Look
+      // Strength, so scale the cutoff with it: the cutoff is a finger speed,
+      // and a high Look Strength must not turn resting thumb jitter into a
+      // lifted 0.26 stick that drifts the camera.
+      if (std::hypot(rate.x, rate.y) < kSwipeLookMinRate * look_strength) {
         rate = CGPointZero;
       }
       recent_look_rates_[control_index] = rate;
