@@ -51,6 +51,12 @@ constexpr float kSwipeLookFullRateSeconds = 1.0f / 60.0f;
 // Time constant for the look rate average. Long enough to steady the 8-16 ms
 // touch sample jitter, short enough that a flick still answers at once.
 constexpr float kSwipeLookRateSmoothingSeconds = 0.03f;
+// Smallest right-stick magnitude a swipe look publishes. Xbox 360 games ignore
+// right-thumb values below their own deadzone (~0.2-0.25), so a slow swipe
+// (under ~160 pt/s) gave a stick value below that and the camera did not move
+// at all. Any swipe with real speed now starts just above that deadzone, and
+// faster swipes still grow smoothly up to full deflection.
+constexpr float kSwipeLookMinStick = 0.26f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -3544,11 +3550,21 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                                                (kSwipeLookRateSmoothingSeconds +
                                                 static_cast<float>(elapsed_seconds)),
                                            0.0f, 1.0f);
-      recent_look_rates_[control_index] =
+      CGPoint rate =
           CGPointMake(recent_look_rates_[control_index].x +
                           (sample_rate.x - recent_look_rates_[control_index].x) * blend,
                       recent_look_rates_[control_index].y +
                           (sample_rate.y - recent_look_rates_[control_index].y) * blend);
+      // Lift any real rate above the guest deadzone, keeping its direction.
+      const float rate_magnitude = std::hypot(rate.x, rate.y);
+      if (rate_magnitude > 0.0f && rate_magnitude < 1.0f) {
+        const float lifted_magnitude =
+            kSwipeLookMinStick + (1.0f - kSwipeLookMinStick) * rate_magnitude;
+        const float lift_scale = lifted_magnitude / rate_magnitude;
+        rate.x *= lift_scale;
+        rate.y *= lift_scale;
+      }
+      recent_look_rates_[control_index] = rate;
       return;
     }
     case xe::hid::touch::IOSTouchAnalogOutput::kMove:
