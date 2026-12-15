@@ -67,6 +67,7 @@ struct TouchCaptureState {
   CGPoint current_point = CGPointZero;
   CFTimeInterval began_time = 0.0;
   CFTimeInterval last_motion_time = 0.0;
+  CFTimeInterval last_touch_time = 0.0;
   bool secondary_behavior_triggered = false;
   xe::hid::touch::IOSTouchRect normalized_frame_at_capture;
   EditGestureMode edit_gesture_mode = EditGestureMode::kMove;

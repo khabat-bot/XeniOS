@@ -3781,6 +3781,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     capture_it->current_point = remaining_point;
     capture_it->began_time = CACurrentMediaTime();
     capture_it->last_motion_time = capture_it->began_time;
+    capture_it->last_touch_time = capture_it->began_time;
     capture_it->normalized_frame_at_capture = current_frame;
     capture_it->edit_gesture_mode = TouchCaptureState::EditGestureMode::kMove;
     return;
@@ -3793,6 +3794,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
   capture.current_point = remaining_point;
   capture.began_time = CACurrentMediaTime();
   capture.last_motion_time = capture.began_time;
+  capture.last_touch_time = capture.began_time;
   capture.normalized_frame_at_capture = current_frame;
   capture.edit_gesture_mode = TouchCaptureState::EditGestureMode::kMove;
   active_captures_.push_back(capture);
@@ -4852,6 +4854,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       capture.current_point = point;
       capture.began_time = CACurrentMediaTime();
       capture.last_motion_time = capture.began_time;
+      capture.last_touch_time = [touch timestamp];
       const bool resize_capture_is_portrait = TouchOverlayIsPortraitForView(self);
       capture.normalized_frame_at_capture = xe::hid::touch::ActiveControlFrameForOrientation(
           controls[capture.control_index], resize_capture_is_portrait);
@@ -4913,6 +4916,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     capture.current_point = point;
     capture.began_time = CACurrentMediaTime();
     capture.last_motion_time = capture.began_time;
+    capture.last_touch_time = [touch timestamp];
     // Capture the orientation-active frame so subsequent drag math walks
     // off the right baseline. The drag commit (updateControlFrameForCapture)
     // writes back through MutableActiveControlFrameForOrientation to
@@ -5047,8 +5051,15 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                                              current_time);
     const CGPoint delta = CGPointMake(new_point.x - capture_it->current_point.x,
                                       new_point.y - capture_it->current_point.y);
+    // Use the touch's own timestamp, not the time this handler happens to run:
+    // when the main thread is busy rendering a frame, the handler can be
+    // delayed by a variable amount, which made the same finger speed read
+    // slower after a busy frame and faster after a quick one (the camera
+    // speed flickered). UITouch.timestamp is on the same clock as
+    // CACurrentMediaTime().
+    const CFTimeInterval touch_time = [touch timestamp];
     const CFTimeInterval elapsed_seconds =
-        std::max(current_time - capture_it->last_motion_time, 1.0 / 240.0);
+        std::max(touch_time - capture_it->last_touch_time, 1.0 / 240.0);
     const xe::hid::touch::IOSTouchAnalogOutput primary_output = EffectiveControlDragOutput(control);
     if (primary_output != xe::hid::touch::IOSTouchAnalogOutput::kNone) {
       [self
@@ -5070,7 +5081,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                        tuning:secondary_behavior_state.analog_tuning];
     }
     capture_it->current_point = new_point;
-    capture_it->last_motion_time = current_time;
+    capture_it->last_touch_time = touch_time;
   }
 
   if (editing_controls_enabled_) {
