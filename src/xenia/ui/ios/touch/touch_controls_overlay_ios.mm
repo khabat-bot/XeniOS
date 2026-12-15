@@ -57,6 +57,10 @@ constexpr float kSwipeLookRateSmoothingSeconds = 0.03f;
 // at all. Any swipe with real speed now starts just above that deadzone, and
 // faster swipes still grow smoothly up to full deflection.
 constexpr float kSwipeLookMinStick = 0.26f;
+// Swipe speeds below this rate (about 15 pt/s) are treated as no look at all,
+// so a resting thumb's tiny jitter does not get lifted to the minimum stick
+// above and drift the camera.
+constexpr float kSwipeLookMinRate = 0.02f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -3555,9 +3559,12 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
                           (sample_rate.x - recent_look_rates_[control_index].x) * blend,
                       recent_look_rates_[control_index].y +
                           (sample_rate.y - recent_look_rates_[control_index].y) * blend);
-      // Lift any real rate above the guest deadzone, keeping its direction.
+      // Drop rates too small to be a real swipe, then lift any real rate above
+      // the guest deadzone, keeping its direction.
       const float rate_magnitude = std::hypot(rate.x, rate.y);
-      if (rate_magnitude > 0.0f && rate_magnitude < 1.0f) {
+      if (rate_magnitude < kSwipeLookMinRate) {
+        rate = CGPointZero;
+      } else if (rate_magnitude < 1.0f) {
         const float lifted_magnitude =
             kSwipeLookMinStick + (1.0f - kSwipeLookMinStick) * rate_magnitude;
         const float lift_scale = lifted_magnitude / rate_magnitude;
@@ -5001,6 +5008,13 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
         default:
           break;
       }
+    }
+    if (!editing_controls_enabled_) {
+      // A new touch starts a new swipe. Drop the old swipe's rate and vector
+      // so a quick re-touch (back-and-forth flicks) does not blend the first
+      // samples with the previous swipe's direction, and drop any leftover
+      // release tail.
+      [self clearLookMotionStateForControlIndex:capture.control_index];
     }
     active_captures_.push_back(capture);
   }

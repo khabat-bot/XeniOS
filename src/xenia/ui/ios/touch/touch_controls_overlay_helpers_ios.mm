@@ -26,18 +26,17 @@ DEFINE_bool(ios_touch_overlay, true,
             "connected. Disable to remove the gameplay overlay while leaving the editor available.",
             "iOS");
 DEFINE_double(ios_touch_look_points_per_full_scale, 12.0,
-              "Points of finger travel that give one full second of stick deflection, scaled by "
-              "Look Strength. Lower values make the camera swipe more sensitive; values below ~6 "
-              "leave no room for fine aim.",
+              "Points of finger travel per 1/60 s that give full stick deflection, scaled by "
+              "Look Strength (12 points means full deflection at 720 pt/s). Lower values make "
+              "the camera swipe more sensitive; values below ~6 leave no room for fine aim.",
               "iOS");
 DEFINE_double(ios_touch_look_vertical_scale, 1.20,
               "Extra multiplier for vertical swipe-look motion. Touch aiming often feels slower "
               "vertically because many games apply lower pitch sensitivity than yaw.",
               "iOS");
 DEFINE_double(ios_touch_look_hold_seconds, 0.05,
-              "Camera rotation one screen of travel asks for, in seconds of full stick: travel "
-              "divided by Swipe Distance, times this value. The input driver applies it once per "
-              "emulated frame, so this sets feel, not frame-rate sensitivity.",
+              "How long a swipe Move zone keeps its last output, and the gap after which the "
+              "look smoothing starts fresh instead of blending with the last sample.",
               "iOS");
 DEFINE_double(ios_touch_button_tap_hold_seconds, 0.10,
               "How long tap-style touch buttons stay active so low-FPS gameplay polls can observe "
