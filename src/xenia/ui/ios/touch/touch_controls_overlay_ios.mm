@@ -37,10 +37,10 @@ namespace {
 constexpr CFTimeInterval kTouchButtonRetapReleaseGapSeconds = 0.012;
 // Swipe look is published as a persistent stick rate so a guest that polls
 // faster than the touch screen doesn't sample the gap between samples. The
-// hold covers a missed touch sample (8-16 ms); the fade is short so the camera
-// settles as soon as the finger does.
-constexpr float kSwipeLookHoldSeconds = 0.02f;
-constexpr float kSwipeLookReleaseSeconds = 0.05f;
+// hold covers a couple of missed touch samples (8-16 ms each); the fade is
+// short so the camera settles as soon as the finger does.
+constexpr float kSwipeLookHoldSeconds = 0.035f;
+constexpr float kSwipeLookReleaseSeconds = 0.04f;
 constexpr NSInteger kTuningSliderAnalogField = 0;
 constexpr NSInteger kTuningSliderHeldLook = 1;
 constexpr NSInteger kTuningSliderHeldMove = 2;
@@ -3505,20 +3505,41 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
           control_index >= recent_look_motion_times_.size()) {
         return;
       }
+      const CFTimeInterval previous_time = recent_look_motion_times_[control_index];
       recent_look_vectors_[control_index] = smooth_vector(recent_look_vectors_[control_index],
-                                                          recent_look_motion_times_[control_index]);
+                                                          previous_time);
       recent_look_motion_times_[control_index] = current_time;
       // The rate the right stick should sit at to turn the same amount over
       // this sample's interval that the finger asked for with Look Strength.
-      // Publishing it as a short hold keeps a guest that polls faster than the
-      // touch screen from sampling the gap between samples, and because it is
-      // a rate rather than queued travel, nothing piles up behind the finger.
+      // Smoothed over time: touch delivery timing jitters, so a single small
+      // or large delta would make the camera speed flicker between slow and
+      // fast. Publishing the smoothed rate as a short hold also keeps a guest
+      // that polls faster than the touch screen from sampling the gap between
+      // samples, and because it is a rate rather than queued travel, nothing
+      // piles up behind the finger.
       const float safe_interval = std::clamp(
           static_cast<float>(elapsed_seconds), 1.0f / 240.0f, 0.25f);
       const float rate_scale = TouchLookHoldSeconds() / safe_interval;
-      recent_look_rates_[control_index] =
+      const CGPoint sample_rate =
           CGPointMake(recent_look_vectors_[control_index].x * rate_scale,
                       recent_look_vectors_[control_index].y * rate_scale);
+      // Time constant ~12 ms: enough to average the 8-16 ms sample jitter,
+      // short enough that a quick flick still reaches full speed at once.
+      // After a pause (a new swipe starting) the old rate is stale, so start
+      // from this sample instead.
+      const bool fresh_swipe =
+          previous_time <= 0.0 ||
+          current_time - previous_time >= kSwipeLookHoldSeconds + kSwipeLookReleaseSeconds;
+      const float blend = fresh_swipe
+                              ? 1.0f
+                              : std::clamp(static_cast<float>(elapsed_seconds) /
+                                               (0.012f + static_cast<float>(elapsed_seconds)),
+                                           0.0f, 1.0f);
+      recent_look_rates_[control_index] =
+          CGPointMake(recent_look_rates_[control_index].x +
+                          (sample_rate.x - recent_look_rates_[control_index].x) * blend,
+                      recent_look_rates_[control_index].y +
+                          (sample_rate.y - recent_look_rates_[control_index].y) * blend);
       return;
     }
     case xe::hid::touch::IOSTouchAnalogOutput::kMove:
