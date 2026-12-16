@@ -355,6 +355,7 @@ DECLARE_bool(log_to_stdout);
                                    options:(UISceneConnectionOptions*)options {
   (void)application;
   (void)options;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
   if ([connectingSceneSession.role
           isEqualToString:UIWindowSceneSessionRoleExternalDisplayNonInteractive]) {
     UISceneConfiguration* configuration =
@@ -363,6 +364,7 @@ DECLARE_bool(log_to_stdout);
     configuration.delegateClass = [XeniaExternalDisplaySceneDelegate class];
     return configuration;
   }
+#endif
   UISceneConfiguration* configuration =
       [[[UISceneConfiguration alloc] initWithName:@"Default Configuration"
                                       sessionRole:connectingSceneSession.role] autorelease];

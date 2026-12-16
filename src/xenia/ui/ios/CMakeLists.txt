@@ -260,9 +260,17 @@ target_compile_options(xenia-ui-ios PRIVATE
 )
 
 # StateReporting (ios_state_reporting.mm) is new in iOS 27; the app runs on 26.
-target_link_options(xenia-ui-ios PUBLIC
-  "SHELL:-weak_framework StateReporting"
-)
+# Xcode 26 has no such framework, so only weak-link it when the SDK has it.
+execute_process(COMMAND xcrun --sdk iphoneos --show-sdk-version
+  OUTPUT_VARIABLE _xe_ios_sdk_version
+  RESULT_VARIABLE _xe_ios_sdk_result
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET)
+if(_xe_ios_sdk_result EQUAL 0 AND _xe_ios_sdk_version VERSION_GREATER_EQUAL 27.0)
+  target_link_options(xenia-ui-ios PUBLIC
+    "SHELL:-weak_framework StateReporting"
+  )
+endif()
 
 target_link_libraries(xenia-ui-ios PUBLIC
   xenia-apu-voice

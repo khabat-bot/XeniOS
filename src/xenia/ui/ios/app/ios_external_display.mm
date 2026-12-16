@@ -173,6 +173,7 @@ void PostHostDidChange() {
 @end
 
 NSObject* XeniaExternalDisplayRegisterSceneAccessory(UIViewController* view_controller) {
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
   if (@available(iOS 27.0, *)) {
     UISceneConfiguration* configuration = [[[UISceneConfiguration alloc]
         initWithName:@"External Display"
@@ -185,6 +186,9 @@ NSObject* XeniaExternalDisplayRegisterSceneAccessory(UIViewController* view_cont
     registration.enabled = YES;
     return [registration retain];
   }
+#else
+  (void)view_controller;
+#endif
   return nil;
 }
 
