@@ -41,6 +41,22 @@ struct IOSTouchInteractionBehaviorState {
   float relative_look_scale = 1.0f;
 };
 
+// Estimates finger velocity from hardware timestamps, not UIKit delivery
+// cadence. The owner keeps one estimator per active touch capture.
+class IOSTouchSwipeLook {
+ public:
+  void AddSample(IOSTouchPoint delta, double sample_time, double elapsed_seconds,
+                 float smoothing);
+  IOSTouchPoint StickAt(double now, const IOSTouchAnalogTuning& tuning,
+                        float points_per_full_scale, float vertical_scale,
+                        float look_strength, float held_look_scale) const;
+
+ private:
+  IOSTouchPoint velocity_{};
+  double last_sample_time_ = 0.0;
+  double last_motion_time_ = 0.0;
+};
+
 IOSTouchPoint ClampTouchLookVector(IOSTouchPoint value);
 IOSTouchPoint ApplyTouchAnalogTuning(IOSTouchPoint value,
                                      const IOSTouchAnalogTuning& tuning);
