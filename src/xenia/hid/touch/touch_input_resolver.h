@@ -67,6 +67,16 @@ IOSTouchPoint TouchSwipeLookVectorForDelta(IOSTouchPoint delta,
                                            float look_scale,
                                            float points_per_full_scale,
                                            float vertical_scale);
+// Converts raw finger travel into the camera rotation for a direct camera
+// hook. Unlike the swipe-stick path, this has no deadzone, response curve,
+// acceleration or release tail: a point of finger travel always turns the
+// camera by the same angle. |look_scale| is the Look Strength multiplier
+// (1.0 at the default setting) and |vertical_scale| is the global vertical
+// multiplier. The per-control tuning supplies horizontal/vertical scales
+// and the invert flags.
+IOSTouchPoint TouchDirectCameraDegreesForDelta(
+    IOSTouchPoint delta, float look_scale, float points_per_full_scale,
+    float vertical_scale, const IOSTouchAnalogTuning& tuning);
 // Converts accumulated swipe-look travel (in stick-seconds) into the right
 // thumb output for one emulated frame. `travel` is consumed in place. Output
 // stays zero while the accumulated travel is too small to clear the thumb

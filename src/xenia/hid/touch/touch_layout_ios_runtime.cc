@@ -24,6 +24,9 @@ namespace {
 // Ceiling on undelivered swipe-look travel (stick-seconds), so a stalled poll
 // cannot snap the camera when polling resumes.
 constexpr float kMaxLookTravelSeconds = 0.25f;
+// Ceiling on undelivered direct-camera rotation, so a stalled poll cannot spin
+// the camera on the next frame.
+constexpr float kMaxCameraLookDegrees = 180.0f;
 
 }  // namespace
 
@@ -94,6 +97,35 @@ IOSTouchPoint IOSTouchRuntimeModel::ConsumeLookTravel(float dt_seconds) {
 void IOSTouchRuntimeModel::ResetLookTravel() {
   std::lock_guard<std::mutex> lock(look_travel_mutex_);
   look_travel_ = IOSTouchPoint{};
+}
+
+void IOSTouchRuntimeModel::AddCameraLookDegrees(
+    const IOSTouchPoint& degrees) {
+  std::lock_guard<std::mutex> lock(camera_look_mutex_);
+  camera_look_degrees_.x += degrees.x;
+  camera_look_degrees_.y += degrees.y;
+  const float magnitude =
+      std::hypot(camera_look_degrees_.x, camera_look_degrees_.y);
+  if (magnitude > kMaxCameraLookDegrees && magnitude > 0.0f) {
+    const float scale = kMaxCameraLookDegrees / magnitude;
+    camera_look_degrees_.x *= scale;
+    camera_look_degrees_.y *= scale;
+  }
+}
+
+IOSTouchPoint IOSTouchRuntimeModel::ConsumeCameraLookDegrees() {
+  std::lock_guard<std::mutex> lock(camera_look_mutex_);
+  const IOSTouchPoint degrees = camera_look_degrees_;
+  camera_look_degrees_ = IOSTouchPoint{};
+  return degrees;
+}
+
+void IOSTouchRuntimeModel::SetDirectCameraActive(bool active) {
+  direct_camera_active_.store(active, std::memory_order_relaxed);
+}
+
+bool IOSTouchRuntimeModel::DirectCameraActive() const {
+  return direct_camera_active_.load(std::memory_order_relaxed);
 }
 
 }  // namespace touch

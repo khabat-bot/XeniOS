@@ -30,6 +30,10 @@ constexpr double kSwipeLookTimeoutSeconds = 0.046;
 constexpr double kSwipeLookSmoothingSeconds = 0.010;
 constexpr float kSwipeLookGameDeadzone = 0.20f;  // WaW tuning baseline.
 constexpr float kSwipeLookReferenceSeconds = 1.0f / 60.0f;
+// Degrees of camera turn per full-stick 1/60 s of travel. CoD at full right
+// stick turns roughly 180 degrees per second, so 3 degrees per 12 points at
+// the default Swipe Distance; Look Strength and Swipe Distance still scale it.
+constexpr float kDirectCameraDegreesPerFullScale = 3.0f;
 
 IOSTouchPoint ScaleTouchAnalogDirection(IOSTouchPoint value,
                                         const IOSTouchAnalogTuning& tuning) {
@@ -214,6 +218,29 @@ IOSTouchPoint TouchSwipeLookVectorForDelta(IOSTouchPoint delta,
                         clamped_vertical_scale});
 }
 
+IOSTouchPoint TouchDirectCameraDegreesForDelta(
+    IOSTouchPoint delta, float look_scale, float points_per_full_scale,
+    float vertical_scale, const IOSTouchAnalogTuning& tuning) {
+  const float safe_points_per_full_scale =
+      std::clamp(points_per_full_scale, 1.0f, 64.0f);
+  const float clamped_look_scale = std::clamp(look_scale, 0.05f, 8.0f);
+  const float degrees_per_point =
+      kDirectCameraDegreesPerFullScale * clamped_look_scale /
+      safe_points_per_full_scale;
+  float x = delta.x * degrees_per_point *
+            std::clamp(tuning.horizontal_scale, 0.1f, 4.0f);
+  float y = delta.y * degrees_per_point *
+            std::clamp(tuning.vertical_scale, 0.1f, 4.0f) *
+            std::clamp(vertical_scale, 0.25f, 4.0f);
+  if (tuning.invert_x) {
+    x = -x;
+  }
+  if (tuning.invert_y) {
+    y = -y;
+  }
+  return {x, y};
+}
+
 namespace {
 
 // Guests apply their own right-thumb deadzone (~0.2-0.25 in most 360
@@ -352,6 +379,7 @@ bool TouchStatesEqualIgnoringPacket(const IOSTouchResolvedState& left,
          left.right_trigger == right.right_trigger &&
          left.thumb_lx == right.thumb_lx && left.thumb_ly == right.thumb_ly &&
          left.thumb_rx == right.thumb_rx && left.thumb_ry == right.thumb_ry &&
+         left.swipe_look_stick == right.swipe_look_stick &&
          left.gameplay_enabled == right.gameplay_enabled &&
          left.pause_requested == right.pause_requested;
 }

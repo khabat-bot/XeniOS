@@ -18,6 +18,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/math.h"
 #include "xenia/hid/touch/touch_layout_editor.h"
+#include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -110,11 +111,18 @@ const xe::hid::touch::IOSTouchAnalogTuning* LookTuningForCapture(
              : nullptr;
 }
 
-void UpdateSwipeLook(TouchCaptureState& capture, UITouch* touch, UIEvent* event,
-                     UIView* view, float smoothing) {
+void UpdateSwipeLook(
+    TouchCaptureState& capture, UITouch* touch, UIEvent* event, UIView* view,
+    const xe::hid::touch::IOSTouchAnalogTuning& tuning,
+    xe::hid::touch::IOSTouchRuntimeModel* runtime_model) {
   CGPoint previous_point = capture.current_point;
   // UITouch timestamps use the same uptime clock as CACurrentMediaTime().
   CFTimeInterval previous_time = capture.last_touch_time;
+  const float look_strength = TouchLookHoldSeconds() / kDefaultSwipeLookStrength;
+  const float points_per_full_scale = TouchLookPointsPerFullScale();
+  const float vertical_scale = TouchLookVerticalScale();
+  const bool direct_camera =
+      runtime_model && runtime_model->DirectCameraActive();
   auto add_sample = [&](UITouch* sample) {
     const CFTimeInterval time = sample.timestamp;
     if (time <= previous_time) {
@@ -124,7 +132,17 @@ void UpdateSwipeLook(TouchCaptureState& capture, UITouch* touch, UIEvent* event,
     const xe::hid::touch::IOSTouchPoint delta{
         static_cast<float>(point.x - previous_point.x),
         static_cast<float>(point.y - previous_point.y)};
-    capture.swipe_look.AddSample(delta, time, time - previous_time, smoothing);
+    capture.swipe_look.AddSample(delta, time, time - previous_time,
+                                 tuning.smoothing);
+    if (direct_camera) {
+      // Direct camera: feed the raw finger travel to the title hook. Do not
+      // run it through the stick rate model, so nothing is held or replayed
+      // after the finger stops.
+      runtime_model->AddCameraLookDegrees(
+          xe::hid::touch::TouchDirectCameraDegreesForDelta(
+              delta, look_strength, points_per_full_scale, vertical_scale,
+              tuning));
+    }
     previous_time = time;
     previous_point = point;
   };
@@ -4524,7 +4542,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     const auto secondary =
         ResolveTouchInteractionBehaviorState(control.secondary_behavior, capture, current_time);
     const auto* tuning = LookTuningForCapture(control, secondary);
-    if (!tuning) {
+    if (!tuning || runtime_model_->DirectCameraActive()) {
       continue;
     }
     const auto stick = capture.swipe_look.StickAt(
@@ -4537,6 +4555,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
       strongest_look = swipe_magnitude;
       state.thumb_rx = rx;
       state.thumb_ry = ry;
+      state.swipe_look_stick = true;
     }
   }
   const NSUInteger move_state_count =
@@ -4998,7 +5017,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     const CFTimeInterval touch_time = touch.timestamp;
     const CFTimeInterval elapsed_seconds = touch_time - capture_it->last_touch_time;
     if (const auto* tuning = LookTuningForCapture(control, secondary_behavior_state)) {
-      UpdateSwipeLook(*capture_it, touch, event, self, tuning->smoothing);
+      UpdateSwipeLook(*capture_it, touch, event, self, *tuning, runtime_model_);
     } else {
       capture_it->swipe_look = {};
     }

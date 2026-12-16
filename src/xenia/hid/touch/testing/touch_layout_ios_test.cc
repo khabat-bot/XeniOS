@@ -14,6 +14,7 @@
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/hid/input.h"
+#include "xenia/hid/touch/touch_camera_hook.h"
 #include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_editor.h"
 
@@ -151,6 +152,68 @@ TEST_CASE("Touch input resolver clamps swipe-look vectors") {
       TouchSwipeLookVectorForDelta(IOSTouchPoint{2.0f, 1.0f}, 0.5f, 4.0f, 2.0f);
   REQUIRE(scaled.x == Approx(0.25f));
   REQUIRE(scaled.y == Approx(-0.25f));
+}
+
+TEST_CASE("Direct camera maps finger travel to camera degrees") {
+  IOSTouchAnalogTuning tuning;
+  const auto degrees = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, -12.0f}, 1.0f, 12.0f, 1.0f, tuning);
+  REQUIRE(degrees.x == Approx(3.0f));
+  REQUIRE(degrees.y == Approx(-3.0f));
+
+  // Look Strength and Swipe Distance scale the same way as swipe look.
+  const auto strong = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, 0.0f}, 2.0f, 12.0f, 1.0f, tuning);
+  REQUIRE(strong.x == Approx(6.0f));
+  const auto close = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, 0.0f}, 1.0f, 6.0f, 1.0f, tuning);
+  REQUIRE(close.x == Approx(6.0f));
+
+  tuning.horizontal_scale = 0.5f;
+  tuning.vertical_scale = 0.75f;
+  tuning.invert_x = true;
+  tuning.invert_y = true;
+  const auto inverted = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, -12.0f}, 1.0f, 12.0f, 2.0f, tuning);
+  REQUIRE(inverted.x == Approx(-1.5f));
+  REQUIRE(inverted.y == Approx(4.5f));
+}
+
+TEST_CASE("Direct camera scales for zoom and identifies builds") {
+  const auto unzoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.0f);
+  REQUIRE(unzoomed.x == Approx(3.0f));
+  REQUIRE(unzoomed.y == Approx(1.0f));
+
+  const auto zoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 0.5f);
+  REQUIRE(zoomed.x == Approx(3.0f * 0.475f));
+  REQUIRE(zoomed.y == Approx(1.0f * 0.475f));
+
+  const auto invalid = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 0.0f);
+  REQUIRE(invalid.x == Approx(3.0f));
+  const auto above_one = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.5f);
+  REQUIRE(above_one.x == Approx(3.0f));
+
+  REQUIRE(kCameraBuilds.size() == 2);
+  REQUIRE(kCameraBuilds[0].title_id == kCallOfDutyWaWTitleId);
+  REQUIRE(kCameraBuilds[1].title_id == kCallOfDutyWaWTitleId);
+  REQUIRE(kCameraBuilds[0].yaw_offset != kCameraBuilds[1].yaw_offset);
+}
+
+TEST_CASE("Direct camera degree accumulator consumes and clamps") {
+  IOSTouchRuntimeModel model;
+  REQUIRE_FALSE(model.DirectCameraActive());
+  model.SetDirectCameraActive(true);
+  REQUIRE(model.DirectCameraActive());
+
+  model.AddCameraLookDegrees({10.0f, 0.0f});
+  model.AddCameraLookDegrees({5.0f, 2.0f});
+  const IOSTouchPoint degrees = model.ConsumeCameraLookDegrees();
+  REQUIRE(degrees.x == Approx(15.0f));
+  REQUIRE(degrees.y == Approx(2.0f));
+  REQUIRE(model.ConsumeCameraLookDegrees().x == Approx(0.0f));
+
+  model.AddCameraLookDegrees({360.0f, 0.0f});
+  REQUIRE(model.ConsumeCameraLookDegrees().x == Approx(180.0f));
 }
 
 TEST_CASE("Swipe look keeps the same speed across touch sample rates") {

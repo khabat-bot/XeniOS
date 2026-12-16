@@ -11,6 +11,7 @@
 #define XENIA_HID_TOUCH_LAYOUT_IOS_H_
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -240,6 +241,10 @@ struct IOSTouchResolvedState {
   int16_t thumb_ly = 0;
   int16_t thumb_rx = 0;
   int16_t thumb_ry = 0;
+  // True when thumb_rx/thumb_ry came from the swipe-look zone rather than a
+  // Look Stick control. A direct camera hook uses this to suppress only the
+  // swipe-look stick so touch does not turn the camera twice.
+  bool swipe_look_stick = false;
   bool gameplay_enabled = false;
   bool pause_requested = false;
 };
@@ -289,11 +294,23 @@ class IOSTouchRuntimeModel {
   IOSTouchPoint ConsumeLookTravel(float dt_seconds);
   void ResetLookTravel();
 
+  // Direct camera look: the overlay sums finger travel in degrees of camera
+  // rotation for titles with a camera hook. The HID driver applies it to the
+  // game's camera when the guest polls input, so there is no stick deadzone,
+  // acceleration curve or release tail in the way.
+  void AddCameraLookDegrees(const IOSTouchPoint& degrees);
+  IOSTouchPoint ConsumeCameraLookDegrees();
+  void SetDirectCameraActive(bool active);
+  bool DirectCameraActive() const;
+
  private:
   IOSTouchLayoutModel layout_;
   IOSTouchResolvedStateBuffer resolved_state_;
   mutable std::mutex look_travel_mutex_;
   IOSTouchPoint look_travel_{};
+  mutable std::mutex camera_look_mutex_;
+  IOSTouchPoint camera_look_degrees_{};
+  std::atomic<bool> direct_camera_active_{false};
   mutable std::mutex controls_snapshot_mutex_;
   std::shared_ptr<const std::vector<IOSTouchControlDefinition>>
       controls_snapshot_;
