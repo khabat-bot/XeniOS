@@ -98,6 +98,7 @@ jobs:
     outputs:
       channel: "${{ steps.channel.outputs.channel }}"
       publish: "${{ steps.notes.outputs.publish }}"
+      build_macos: "${{ steps.channel.outputs.publish }}"
       notes_tag: "${{ steps.notes.outputs.tag }}"
       stage: "${{ steps.metadata.outputs.stage }}"
       version: "${{ steps.metadata.outputs.version }}"
@@ -511,8 +512,18 @@ jobs:
             echo "::warning::No attestation key: this build-only IPA reports itself as self-built"
           fi
 
+          # An unattested build normally gets a random bundle identifier, so
+          # test IPAs install side by side as separate apps. Use the official
+          # identifier for the test build too: then a new test IPA replaces the
+          # previous one on the device.
+          bundle_id_args=()
+          if [ -z "${XENIOS_BUILD_ATTESTATION_KEY}" ]; then
+            bundle_id_args=(--ios-bundle-id "com.xenios.jp")
+          fi
+
           ./tools/build_apple_release.sh \
             --ios-build-dir build-ios \
+            "${bundle_id_args[@]+"${bundle_id_args[@]}"}" \
             --out scratch/artifacts \
             --channel "${CHANNEL}" \
             --version "${VERSION}" \
@@ -554,6 +565,8 @@ jobs:
     name: Build macOS Apple Silicon
     needs:
       - resolve-metadata
+    # Build-only runs (ci/** pushes, publish off) only need the test IPA.
+    if: "${{ needs.resolve-metadata.outputs.build_macos == 'true' }}"
     # Same image as the iOS job, so both platforms build with the same Xcode.
     runs-on: xcode-27
     timeout-minutes: 360

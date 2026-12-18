@@ -175,6 +175,7 @@ void PostHostDidChange() {
 NSObject* XeniaExternalDisplayRegisterSceneAccessory(UIViewController* view_controller) {
 #if !XE_PLATFORM_MACCATALYST
   // Scene accessories are iPhone and iPad only; a Mac shows the game in its own window.
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
   if (@available(iOS 27.0, *)) {
     UISceneConfiguration* configuration = [[[UISceneConfiguration alloc]
         initWithName:@"External Display"
@@ -187,6 +188,9 @@ NSObject* XeniaExternalDisplayRegisterSceneAccessory(UIViewController* view_cont
     registration.enabled = YES;
     return [registration retain];
   }
+#else
+  (void)view_controller;
+#endif
 #endif
   return nil;
 }

@@ -518,6 +518,7 @@ void HandleMacQuitSignals() {
                                    options:(UISceneConnectionOptions*)options {
   (void)application;
   (void)options;
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270000
   if ([connectingSceneSession.role
           isEqualToString:UIWindowSceneSessionRoleExternalDisplayNonInteractive]) {
     UISceneConfiguration* configuration =
@@ -526,6 +527,7 @@ void HandleMacQuitSignals() {
     configuration.delegateClass = [XeniaExternalDisplaySceneDelegate class];
     return configuration;
   }
+#endif
   UISceneConfiguration* configuration =
       [[[UISceneConfiguration alloc] initWithName:@"Default Configuration"
                                       sessionRole:connectingSceneSession.role] autorelease];

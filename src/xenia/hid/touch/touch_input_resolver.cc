@@ -24,6 +24,42 @@ constexpr float kMoveStickDoubleTapMaxSeconds = 0.34f;
 constexpr float kMoveStickDoubleTapForwardThreshold = 0.58f;
 constexpr float kMoveStickDoubleTapLateralThreshold = 0.58f;
 
+// Hold through one 30 Hz delivery interval so even a slowed UI does not
+// pulse the stick. Fade quickly if UIKit stops reporting motion.
+constexpr double kSwipeLookHoldSeconds = 0.034;
+constexpr double kSwipeLookTimeoutSeconds = 0.046;
+constexpr double kSwipeLookSmoothingSeconds = 0.010;
+constexpr float kSwipeLookGameDeadzone = 0.20f;  // WaW tuning baseline.
+constexpr float kSwipeLookReferenceSeconds = 1.0f / 60.0f;
+// Degrees of camera turn per full-stick 1/60 s of travel. CoD at full right
+// stick turns roughly 180 degrees per second, so 3 degrees per 12 points at
+// the default Swipe Distance; Look Strength and Swipe Distance still scale it.
+constexpr float kDirectCameraDegreesPerFullScale = 3.0f;
+
+IOSTouchPoint ScaleTouchAnalogDirection(IOSTouchPoint value,
+                                        const IOSTouchAnalogTuning& tuning) {
+  value.x *= std::clamp(tuning.horizontal_scale, 0.1f, 4.0f);
+  value.y *= std::clamp(tuning.vertical_scale, 0.1f, 4.0f);
+  if (tuning.invert_x) {
+    value.x = -value.x;
+  }
+  if (tuning.invert_y) {
+    value.y = -value.y;
+  }
+
+  const float abs_x = std::abs(value.x);
+  const float abs_y = std::abs(value.y);
+  const float dominant_axis = std::max(abs_x, abs_y);
+  if (dominant_axis > 0.0f) {
+    const float diagonal_mix = std::min(abs_x, abs_y) / dominant_axis;
+    const float diagonal_target = std::clamp(tuning.diagonal_scale, 0.1f, 4.0f);
+    const float diagonal_scale = 1.0f + (diagonal_target - 1.0f) * diagonal_mix;
+    value.x *= diagonal_scale;
+    value.y *= diagonal_scale;
+  }
+  return value;
+}
+
 IOSTouchPoint ApplyTouchAnalogTuningImpl(
     IOSTouchPoint value, const IOSTouchAnalogTuning& tuning,
     bool apply_deadzone, float velocity_full_scales_per_second) {
@@ -141,6 +177,156 @@ float TouchLookSampleScale(float sample_seconds, float hold_seconds) {
   const float reference = kTouchLookReferenceSampleSeconds;
   return reference * MeanLookHold(reference, hold) /
          (sample * MeanLookHold(sample, hold));
+}
+
+void IOSTouchSwipeLook::AddSample(IOSTouchPoint delta, double sample_time,
+                                  double elapsed_seconds, float smoothing) {
+  if (sample_time <= last_sample_time_ || !(elapsed_seconds > 0.0)) {
+    return;
+  }
+  last_sample_time_ = sample_time;
+
+  const IOSTouchPoint sample{static_cast<float>(delta.x / elapsed_seconds),
+                             static_cast<float>(delta.y / elapsed_seconds)};
+  const bool moved = delta.x != 0.0f || delta.y != 0.0f;
+  const bool expired =
+      sample_time - last_motion_time_ >= kSwipeLookTimeoutSeconds;
+  if (moved) {
+    last_motion_time_ = sample_time;
+  }
+  const float alignment = sample.x * velocity_.x + sample.y * velocity_.y;
+  if (expired || (moved && alignment <= 0.0f)) {
+    // Don't let old motion pull against a new swipe or a direction reversal.
+    velocity_ = sample;
+    return;
+  }
+
+  // Smooth velocity once, using time rather than per-event weights. A single
+  // zero delta (common during fine motion at high sample rates) should slow
+  // the stick without cutting it out or extending the inactivity deadline.
+  const float retention = moved ? std::clamp(smoothing, 0.0f, 0.95f) : 0.0f;
+  const double time_constant = kSwipeLookSmoothingSeconds -
+                               std::log1p(-retention) * kSwipeLookReferenceSeconds;
+  const float blend =
+      static_cast<float>(-std::expm1(-elapsed_seconds / time_constant));
+  velocity_.x += (sample.x - velocity_.x) * blend;
+  velocity_.y += (sample.y - velocity_.y) * blend;
+}
+
+IOSTouchPoint IOSTouchSwipeLook::StickAt(
+    double now, const IOSTouchAnalogTuning& tuning, float points_per_full_scale,
+    float vertical_scale, float look_strength, float held_look_scale) const {
+  const double age = now - last_motion_time_;
+  if (last_motion_time_ <= 0.0 || age >= kSwipeLookTimeoutSeconds) {
+    return {};
+  }
+  // Remove a small amount of thumb jitter before applying sensitivity. Subtract
+  // it continuously so slow precision aim doesn't jump at the noise floor.
+  constexpr float kNoisePointsPerSecond = 4.0f;
+  const float speed = std::hypot(velocity_.x, velocity_.y);
+  if (speed <= kNoisePointsPerSecond) {
+    return {};
+  }
+  const float distance = std::clamp(points_per_full_scale, 1.0f, 64.0f);
+  const float scale = (1.0f - kNoisePointsPerSecond / speed) *
+                      kSwipeLookReferenceSeconds * look_strength / distance;
+  const IOSTouchPoint rate = ScaleTouchAnalogDirection(
+      {velocity_.x * scale,
+       -velocity_.y * scale * std::clamp(vertical_scale, 0.25f, 4.0f)},
+      tuning);
+  const float magnitude = std::hypot(rate.x, rate.y);
+  const float deadzone = std::clamp(tuning.deadzone, 0.0f, 0.95f);
+  if (magnitude <= deadzone) {
+    return {};
+  }
+  float output = std::pow((magnitude - deadzone) / (1.0f - deadzone),
+                          std::clamp(tuning.response_curve, 0.25f, 4.0f));
+  output *= 1.0f + std::clamp(tuning.acceleration_scale, 0.0f, 2.0f) *
+                      std::min(speed / distance / 80.0f, 1.0f);
+  const float fade = static_cast<float>(std::clamp(
+      (kSwipeLookTimeoutSeconds - age) /
+          (kSwipeLookTimeoutSeconds - kSwipeLookHoldSeconds),
+      0.0, 1.0));
+  // Cap the tuned rate, then apply ADS before encoding the guest deadzone.
+  // Never clip the displacement of an individual touch sample.
+  output = std::min(output, std::clamp(tuning.max_output, 0.1f, 1.0f));
+  output = std::min(output * held_look_scale, 1.0f) * fade;
+  if (output <= 0.0f) {
+    return {};
+  }
+  const float stick = kSwipeLookGameDeadzone +
+                      (1.0f - kSwipeLookGameDeadzone) * output;
+  return {rate.x / magnitude * stick, rate.y / magnitude * stick};
+}
+
+IOSTouchPoint TouchDirectCameraDegreesForDelta(
+    IOSTouchPoint delta, float look_scale, float points_per_full_scale,
+    float vertical_scale, const IOSTouchAnalogTuning& tuning) {
+  const float safe_points_per_full_scale =
+      std::clamp(points_per_full_scale, 1.0f, 64.0f);
+  const float clamped_look_scale = std::clamp(look_scale, 0.05f, 8.0f);
+  const float degrees_per_point =
+      kDirectCameraDegreesPerFullScale * clamped_look_scale /
+      safe_points_per_full_scale;
+  float x = delta.x * degrees_per_point *
+            std::clamp(tuning.horizontal_scale, 0.1f, 4.0f);
+  float y = delta.y * degrees_per_point *
+            std::clamp(tuning.vertical_scale, 0.1f, 4.0f) *
+            std::clamp(vertical_scale, 0.25f, 4.0f);
+  if (tuning.invert_x) {
+    x = -x;
+  }
+  if (tuning.invert_y) {
+    y = -y;
+  }
+  return {x, y};
+}
+
+namespace {
+
+// Guests apply their own right-thumb deadzone (~0.2-0.25 in most 360
+// shooters), so a smaller stick value would be ignored. Travel that cannot be
+// delivered above that floor is kept for a later frame instead of dropped.
+constexpr float kMinTouchLookStick = 0.22f;
+// Ceiling on undelivered travel, so a stalled poll cannot snap the camera.
+constexpr float kMaxTouchLookTravelSeconds = 0.25f;
+
+}  // namespace
+
+IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds) {
+  if (!travel) {
+    return IOSTouchPoint{};
+  }
+  // The guest decides how often it polls input, and some titles poll far more
+  // than once per emulated frame. Treating a poll sooner than 1/240 s as
+  // "nothing happened" left the travel untouched but still advanced the
+  // driver's poll clock, so a fast-polling guest never accumulated enough
+  // elapsed time and the camera did not move at all. Consume only the travel
+  // that fits in the actual elapsed time instead: frequent polls then deliver
+  // the same total rotation as sparse ones, just in smaller pieces.
+  if (!(dt_seconds > 0.0f) || !std::isfinite(dt_seconds)) {
+    return IOSTouchPoint{};
+  }
+  const float safe_dt = std::min(dt_seconds, kMaxTouchLookTravelSeconds);
+  const float magnitude = std::hypot(travel->x, travel->y);
+  if (magnitude <= 0.0f || !std::isfinite(magnitude)) {
+    *travel = IOSTouchPoint{};
+    return IOSTouchPoint{};
+  }
+  const float exact_stick = magnitude / safe_dt;
+  if (exact_stick < kMinTouchLookStick) {
+    return IOSTouchPoint{};
+  }
+  const float stick = std::min(exact_stick, 1.0f);
+  const float direction_x = travel->x / magnitude;
+  const float direction_y = travel->y / magnitude;
+  const float consumed = stick * safe_dt;
+  travel->x -= direction_x * consumed;
+  travel->y -= direction_y * consumed;
+  if (std::hypot(travel->x, travel->y) <= 1e-6f) {
+    *travel = IOSTouchPoint{};
+  }
+  return IOSTouchPoint{direction_x * stick, direction_y * stick};
 }
 
 uint8_t ResolveTouchDpadDirections(IOSTouchPoint centre, IOSTouchPoint point,
@@ -527,6 +713,7 @@ bool TouchStatesEqualIgnoringPacket(const IOSTouchResolvedState& left,
          left.right_trigger == right.right_trigger &&
          left.thumb_lx == right.thumb_lx && left.thumb_ly == right.thumb_ly &&
          left.thumb_rx == right.thumb_rx && left.thumb_ry == right.thumb_ry &&
+         left.swipe_look_stick == right.swipe_look_stick &&
          left.gameplay_enabled == right.gameplay_enabled &&
          left.pause_requested == right.pause_requested;
 }

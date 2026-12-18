@@ -3,6 +3,8 @@ add_library(xenia-hid-touch-model STATIC)
 target_sources(xenia-hid-touch-model PRIVATE
   touch_layout_editor.cc
   touch_layout_editor.h
+  touch_camera_hook.cc
+  touch_camera_hook.h
   touch_input_resolver.cc
   touch_input_resolver.h
   touch_layout_ios.cc
@@ -36,6 +38,7 @@ if(XE_PLATFORM_IOS)
     xenia-hid
     xenia-hid-sdl
     xenia-hid-touch-model
+    xenia-kernel
   )
 
   xe_target_defaults(xenia-hid-touch)

@@ -36,17 +36,18 @@ DEFINE_bool(
     "on every frame. The system's glass is still used in the layout editor and over the "
     "controls' own ground below an upright picture.",
     "iOS");
-DEFINE_double(ios_touch_look_points_per_full_scale, 4.0,
-              "Points of swipe motion needed to drive the touch look zone to full stick output. "
-              "Lower values make the camera swipe more sensitive.",
+DEFINE_double(ios_touch_look_points_per_full_scale, 12.0,
+              "Points of finger travel per 1/60 s that give full stick deflection, scaled by "
+              "Look Strength (12 points means full deflection at 720 pt/s). Lower values make "
+              "the camera swipe more sensitive; values below ~6 leave no room for fine aim.",
               "iOS");
 DEFINE_double(ios_touch_look_vertical_scale, 1.20,
               "Extra multiplier for vertical swipe-look motion. Touch aiming often feels slower "
               "vertically because many games apply lower pitch sensitivity than yaw.",
               "iOS");
-DEFINE_double(ios_touch_look_hold_seconds, 0.10,
-              "How long touch look motion should persist so low-FPS gameplay polls can observe it. "
-              "Lower values reduce camera tail; higher values improve capture at low frame rates.",
+DEFINE_double(ios_touch_look_hold_seconds, 0.05,
+              "Look Strength: scales swipe-look speed (0.05 s is 1.0x). Also how long a "
+              "swipe Move zone keeps its last output.",
               "iOS");
 DEFINE_double(ios_touch_button_tap_hold_seconds, 0.10,
               "How long tap-style touch buttons stay active so low-FPS gameplay polls can observe "

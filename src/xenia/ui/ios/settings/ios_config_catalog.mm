@@ -555,17 +555,16 @@ static std::vector<IOSConfigSection> BuildControlsSections() {
   look.title = "Looking Around";
   look.footer = "A shorter swipe turns at full speed sooner.";
   AddSliderSetting(look.items, "ios_touch_look_points_per_full_scale", "Swipe Distance", "pt",
-                   1.0, 20.0, 0.5, "Short", "Long");
+                   1.0, 48.0, 0.5, "Short", "Long");
   AddSliderSetting(look.items, "ios_touch_look_vertical_scale", "Vertical Speed", "\xC3\x97",
                    0.5, 3.0, 0.1, "Slower", "Faster");
+  AddDoubleSetting(look.items, "ios_touch_look_hold_seconds", "Look Strength", "", "x", 0.02, 0.1,
+                   0.005);
   PushIfNotEmpty(sections, std::move(look));
 
   IOSConfigSection low_fps;
   low_fps.title = "For Slow Games";
-  low_fps.footer =
-      "Keeps quick swipes and taps from being missed when a game runs below 30 fps.";
-  AddDoubleSetting(low_fps.items, "ios_touch_look_hold_seconds", "Look Hold", "", "s", 0.0, 0.5,
-                   0.05);
+  low_fps.footer = "Keeps quick taps from being missed when a game runs below 30 fps.";
   AddDoubleSetting(low_fps.items, "ios_touch_button_tap_hold_seconds", "Tap Hold", "", "s", 0.0,
                    0.5, 0.05);
   PushIfNotEmpty(sections, std::move(low_fps));

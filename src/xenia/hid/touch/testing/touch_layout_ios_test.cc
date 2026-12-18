@@ -10,9 +10,11 @@
 #include "xenia/hid/touch/touch_layout_ios.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/hid/input.h"
+#include "xenia/hid/touch/touch_camera_hook.h"
 #include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_editor.h"
 
@@ -150,6 +152,200 @@ TEST_CASE("Touch input resolver clamps swipe-look vectors") {
       TouchSwipeLookVectorForDelta(IOSTouchPoint{2.0f, 1.0f}, 0.5f, 4.0f, 2.0f);
   REQUIRE(scaled.x == Approx(0.25f));
   REQUIRE(scaled.y == Approx(-0.25f));
+}
+
+TEST_CASE("Direct camera maps finger travel to camera degrees") {
+  IOSTouchAnalogTuning tuning;
+  const auto degrees = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, -12.0f}, 1.0f, 12.0f, 1.0f, tuning);
+  REQUIRE(degrees.x == Approx(3.0f));
+  REQUIRE(degrees.y == Approx(-3.0f));
+
+  // Look Strength and Swipe Distance scale the same way as swipe look.
+  const auto strong = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, 0.0f}, 2.0f, 12.0f, 1.0f, tuning);
+  REQUIRE(strong.x == Approx(6.0f));
+  const auto close = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, 0.0f}, 1.0f, 6.0f, 1.0f, tuning);
+  REQUIRE(close.x == Approx(6.0f));
+
+  tuning.horizontal_scale = 0.5f;
+  tuning.vertical_scale = 0.75f;
+  tuning.invert_x = true;
+  tuning.invert_y = true;
+  const auto inverted = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, -12.0f}, 1.0f, 12.0f, 2.0f, tuning);
+  REQUIRE(inverted.x == Approx(-1.5f));
+  REQUIRE(inverted.y == Approx(4.5f));
+}
+
+TEST_CASE("Direct camera scales for zoom and identifies builds") {
+  const auto unzoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.0f);
+  REQUIRE(unzoomed.x == Approx(3.0f));
+  REQUIRE(unzoomed.y == Approx(1.0f));
+
+  const auto zoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 0.5f);
+  REQUIRE(zoomed.x == Approx(3.0f * 0.475f));
+  REQUIRE(zoomed.y == Approx(1.0f * 0.475f));
+
+  const auto invalid = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 0.0f);
+  REQUIRE(invalid.x == Approx(3.0f));
+  const auto above_one = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.5f);
+  REQUIRE(above_one.x == Approx(3.0f));
+
+  REQUIRE(kCameraBuilds.size() == 2);
+  REQUIRE(kCameraBuilds[0].title_id == kCallOfDutyWaWTitleId);
+  REQUIRE(kCameraBuilds[1].title_id == kCallOfDutyWaWTitleId);
+  REQUIRE(kCameraBuilds[0].yaw_offset != kCameraBuilds[1].yaw_offset);
+}
+
+TEST_CASE("Direct camera degree accumulator consumes and clamps") {
+  IOSTouchRuntimeModel model;
+  REQUIRE_FALSE(model.DirectCameraActive());
+  model.SetDirectCameraActive(true);
+  REQUIRE(model.DirectCameraActive());
+
+  model.AddCameraLookDegrees({10.0f, 0.0f});
+  model.AddCameraLookDegrees({5.0f, 2.0f});
+  const IOSTouchPoint degrees = model.ConsumeCameraLookDegrees();
+  REQUIRE(degrees.x == Approx(15.0f));
+  REQUIRE(degrees.y == Approx(2.0f));
+  REQUIRE(model.ConsumeCameraLookDegrees().x == Approx(0.0f));
+
+  model.AddCameraLookDegrees({360.0f, 0.0f});
+  REQUIRE(model.ConsumeCameraLookDegrees().x == Approx(180.0f));
+}
+
+TEST_CASE("Swipe look keeps the same speed across touch sample rates") {
+  const IOSTouchAnalogTuning tuning;
+  const auto simulate = [&](double step) {
+    IOSTouchSwipeLook look;
+    double time = 1.0;
+    look.AddSample({2.0f, 0.0f}, time, 1.0 / 60.0, 0.25f);
+    // At 390 pt/s, a batched 30 Hz sample exceeds 8 points, but the
+    // actual speed is below the full-stick threshold of 480 pt/s.
+    while (time + step <= 1.10 + 1e-9) {
+      time += step;
+      look.AddSample({static_cast<float>(390.0 * step), 0.0f}, time, step,
+                     0.25f);
+    }
+    // Probe just before the next sample as well as after delivery. Even the
+    // slowest delivery must not dip between reports of constant motion.
+    const auto stick = look.StickAt(time, tuning, 8.0f, 1.0f, 1.0f, 0.5f);
+    REQUIRE(look.StickAt(time + step, tuning, 8.0f, 1.0f, 1.0f, 0.5f).x ==
+            Approx(stick.x));
+    return stick;
+  };
+  const auto hz60 = simulate(1.0 / 60.0);
+  const auto hz120 = simulate(1.0 / 120.0);
+  const auto hz240 = simulate(1.0 / 240.0);
+  const auto batched = simulate(1.0 / 30.0);
+  REQUIRE(hz60.x > 0.52f);
+  REQUIRE(hz60.x < 0.53f);
+  REQUIRE(hz120.x == Approx(hz60.x));
+  REQUIRE(hz240.x == Approx(hz60.x));
+  REQUIRE(batched.x == Approx(hz60.x));
+  REQUIRE(hz120.y == Approx(0.0f));
+}
+
+TEST_CASE("Swipe look decays when stationary and reverses without stale motion") {
+  const IOSTouchAnalogTuning tuning;
+  IOSTouchSwipeLook look;
+  constexpr double kInterval = 1.0 / 120.0;
+  look.AddSample({1.0f, 0.0f}, 1.0, kInterval, 0.75f);
+  const auto read = [&](double time) {
+    return look.StickAt(time, tuning, 12.0f, 1.0f, 1.0f, 1.0f);
+  };
+  const float initial = read(1.0).x;
+  REQUIRE(initial > 0.2f);
+  REQUIRE(read(1.016).x == Approx(initial));
+  REQUIRE(read(1.040).x == Approx(0.2f + (initial - 0.2f) * 0.5f));
+  REQUIRE(read(1.047).x == 0.0f);
+
+  look.AddSample({-1.0f, 0.0f}, 1.0 + kInterval, kInterval, 0.75f);
+  REQUIRE(read(1.0 + kInterval).x == Approx(-initial));
+  look.AddSample({2.0f, 0.0f}, 1.0 + kInterval, kInterval, 0.75f);
+  REQUIRE(read(1.0 + kInterval).x == Approx(-initial));
+  look.AddSample({}, 1.0 + 2.0 * kInterval, kInterval, 0.75f);
+  const float slowed = read(1.0 + 2.0 * kInterval).x;
+  REQUIRE(slowed > -initial);
+  REQUIRE(slowed < -0.2f);
+  REQUIRE(read(1.0 + kInterval + 0.047).x == 0.0f);
+
+  // The first motion after a long gap starts with its own velocity, even
+  // if it is in the same direction as the old swipe.
+  look.AddSample({-0.25f, 0.0f}, 2.0, kInterval, 0.75f);
+  REQUIRE(read(2.0).x == Approx(-0.2f - 0.8f * (30.0f - 4.0f) / 720.0f));
+}
+
+TEST_CASE("Swipe look preserves fine aim and diagonal direction") {
+  IOSTouchAnalogTuning tuning;
+  IOSTouchSwipeLook look;
+  look.AddSample({0.025f, 0.0f}, 1.0, 1.0 / 120.0, 0.0f);
+  REQUIRE(look.StickAt(1.0, tuning, 12.0f, 1.0f, 2.0f, 1.0f).x == 0.0f);
+
+  look = {};
+  look.AddSample({0.10f, 0.0f}, 1.0, 1.0 / 120.0, 0.0f);
+  const auto slow = look.StickAt(1.0, tuning, 12.0f, 1.0f, 1.0f, 1.0f);
+  const auto ads = look.StickAt(1.0, tuning, 12.0f, 1.0f, 1.0f, 0.5f);
+  REQUIRE(slow.x > ads.x);
+  REQUIRE(ads.x > 0.2f);
+  REQUIRE(ads.x - 0.2f == Approx((slow.x - 0.2f) * 0.5f));
+
+  look = {};
+  look.AddSample({32.0f, 8.0f}, 1.0, 1.0 / 60.0, 0.0f);
+  tuning.invert_x = true;
+  tuning.max_output = 0.75f;
+  const auto diagonal = look.StickAt(1.0, tuning, 12.0f, 2.0f, 1.0f, 1.0f);
+  REQUIRE(diagonal.x < 0.0f);
+  REQUIRE(diagonal.y == Approx(diagonal.x * 0.5f));
+  REQUIRE(std::hypot(diagonal.x, diagonal.y) == Approx(0.8f));
+}
+
+TEST_CASE("Touch look travel turns into frame-rate independent stick output") {
+  IOSTouchPoint travel{};
+  IOSTouchPoint output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.0f));
+
+  // 0.01 stick-seconds over one 60 Hz frame is 0.6 stick, and it is consumed.
+  travel = IOSTouchPoint{0.01f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.6f));
+  REQUIRE(travel.x == Approx(0.0f));
+
+  // The same travel split over one 120 Hz frame gives the same rotation.
+  travel = IOSTouchPoint{0.005f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 120.0f);
+  REQUIRE(output.x == Approx(0.6f));
+  REQUIRE(travel.x == Approx(0.0f));
+
+  // A guest polling faster than 240 Hz must still consume travel. Dropping
+  // polls that close together while advancing the poll clock left the travel
+  // queued forever, so the aim did not move at a high frame rate and only
+  // kicked once the frame rate dropped.
+  travel = IOSTouchPoint{0.01f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 480.0f);
+  REQUIRE(output.x == Approx(1.0f));
+  REQUIRE(travel.x == Approx(0.01f - 1.0f / 480.0f));
+
+  // Repeated fast polls drain the queued travel instead of starving it.
+  for (int i = 0; i < 16; ++i) {
+    output = ConsumeTouchLookTravel(&travel, 1.0f / 480.0f);
+    REQUIRE(output.x >= 0.0f);
+  }
+  REQUIRE(std::hypot(travel.x, travel.y) < 1e-3f);
+
+  // Travel too small to clear the in-game deadzone is held, not dropped.
+  travel = IOSTouchPoint{0.001f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.0f));
+  REQUIRE(travel.x == Approx(0.001f));
+
+  // A long stall is capped so the camera does not snap on resume.
+  travel = IOSTouchPoint{0.0f, 0.0f};
+  output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(0.0f));
+  REQUIRE(output.y == Approx(0.0f));
 }
 
 TEST_CASE("Touch analog tuning acceleration boosts high velocity swipes") {

@@ -43,6 +43,21 @@ struct IOSTouchInteractionBehaviorState {
 };
 
 IOSTouchPoint ClampTouchLookVector(IOSTouchPoint value);
+// Estimates finger velocity from hardware timestamps, not UIKit delivery
+// cadence. The owner keeps one estimator per active touch capture.
+class IOSTouchSwipeLook {
+ public:
+  void AddSample(IOSTouchPoint delta, double sample_time, double elapsed_seconds,
+                 float smoothing);
+  IOSTouchPoint StickAt(double now, const IOSTouchAnalogTuning& tuning,
+                        float points_per_full_scale, float vertical_scale,
+                        float look_strength, float held_look_scale) const;
+
+ private:
+  IOSTouchPoint velocity_{};
+  double last_sample_time_ = 0.0;
+  double last_motion_time_ = 0.0;
+};
 IOSTouchPoint ApplyTouchAnalogTuning(IOSTouchPoint value,
                                      const IOSTouchAnalogTuning& tuning);
 IOSTouchPoint ApplyTouchAnalogTuningWithVelocity(
@@ -58,6 +73,21 @@ IOSTouchPoint TouchSwipeLookVectorForDelta(IOSTouchPoint delta,
 // ProMotion ones, an iPad's 240 Hz), as it is at 120 Hz.
 constexpr float kTouchLookReferenceSampleSeconds = 1.0f / 120.0f;
 float TouchLookSampleScale(float sample_seconds, float hold_seconds);
+// Converts raw finger travel into the camera rotation for a direct camera
+// hook. Unlike the swipe-stick path, this has no deadzone, response curve,
+// acceleration or release tail: a point of finger travel always turns the
+// camera by the same angle. |look_scale| is the Look Strength multiplier
+// (1.0 at the default setting) and |vertical_scale| is the global vertical
+// multiplier. The per-control tuning supplies horizontal/vertical scales
+// and the invert flags.
+IOSTouchPoint TouchDirectCameraDegreesForDelta(
+    IOSTouchPoint delta, float look_scale, float points_per_full_scale,
+    float vertical_scale, const IOSTouchAnalogTuning& tuning);
+// Converts accumulated swipe-look travel (in stick-seconds) into the right
+// thumb output for one emulated frame. `travel` is consumed in place. Output
+// stays zero while the accumulated travel is too small to clear the thumb
+// deadzone most games apply, so fine aim is delayed instead of discarded.
+IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds);
 
 // Eight-way D-pad directions, as bits.
 enum IOSTouchDpadDirection : uint8_t {
