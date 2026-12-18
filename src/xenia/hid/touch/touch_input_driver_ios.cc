@@ -220,8 +220,8 @@ void ApplyControlCapabilities(const IOSTouchControlDefinition& control,
   }
 }
 
-const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(Memory* memory,
-                                                     uint32_t title_id) {
+[[maybe_unused]] const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(
+    Memory* memory, uint32_t title_id) {
   if (!memory || title_id != kCallOfDutyWaWTitleId) {
     return nullptr;
   }
@@ -243,9 +243,9 @@ const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(Memory* memory,
 // the way Xenia Canary Mousehook does for Call of Duty. Returns false when
 // the game is in a menu (the camera base pointer is null), so the pending
 // rotation is dropped instead of being applied later.
-bool ApplyCallOfDutyCameraDelta(Memory* memory,
-                                const IOSTouchCameraBuild& build,
-                                const IOSTouchPoint& degrees) {
+[[maybe_unused]] bool ApplyCallOfDutyCameraDelta(
+    Memory* memory, const IOSTouchCameraBuild& build,
+    const IOSTouchPoint& degrees) {
   if (degrees.x == 0.0f && degrees.y == 0.0f) {
     return false;
   }
@@ -375,26 +375,11 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   out_state->gamepad.thumb_rx = state.thumb_rx;
   out_state->gamepad.thumb_ry = state.thumb_ry;
 
-  // Direct camera: for a supported title, apply the finger travel accumulated
-  // since the last poll straight to the game's camera. This is what gives
-  // native touch aim: the camera moves by the same angle per finger point,
-  // with no stick deadzone, response curve or release tail. The title's cg_fov
-  // signature picks the exact build so a different title update is untouched.
-  const IOSTouchPoint camera_degrees =
-      runtime_model_->ConsumeCameraLookDegrees();
-  const auto* ks = kernel::kernel_state();
-  const IOSTouchCameraBuild* camera_build =
-      ks ? FindCallOfDutyCameraBuild(ks->memory(), ks->title_id()) : nullptr;
-  runtime_model_->SetDirectCameraActive(camera_build != nullptr);
-  if (camera_build) {
-    // Suppress only the swipe-look stick, so touch does not turn the camera
-    // twice. A Look Stick (a MoveStick driving the right thumb) still works.
-    if (state.swipe_look_stick) {
-      out_state->gamepad.thumb_rx = 0;
-      out_state->gamepad.thumb_ry = 0;
-    }
-    ApplyCallOfDutyCameraDelta(ks->memory(), *camera_build, camera_degrees);
-  }
+  // Direct camera is off for now. On device the WaW camera write suppressed
+  // the swipe-look stick, and touch aim did not turn the camera. Keep the
+  // swipe-look stick path for every title until the camera hook is verified.
+  runtime_model_->ConsumeCameraLookDegrees();
+  runtime_model_->SetDirectCameraActive(false);
 
   // Swipe look: deliver the finger travel accumulated since the previous poll
   // as this frame's stick output. Consuming on the sampling side makes the
