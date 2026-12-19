@@ -17,7 +17,6 @@
 #include <utility>
 
 #include "xenia/base/logging.h"
-#include "xenia/hid/touch/touch_camera_hook.h"
 #include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -220,68 +219,6 @@ void ApplyControlCapabilities(const IOSTouchControlDefinition& control,
   }
 }
 
-[[maybe_unused]] const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(
-    Memory* memory, uint32_t title_id) {
-  if (!memory || title_id != kCallOfDutyWaWTitleId) {
-    return nullptr;
-  }
-  for (const auto& build : kCameraBuilds) {
-    if (build.title_id != title_id) {
-      continue;
-    }
-    const auto* signature =
-        memory->TranslateVirtual<xe::be<uint32_t>*>(build.cg_fov_address);
-    if (signature &&
-        static_cast<uint32_t>(*signature) == kCameraCgFovValue) {
-      return &build;
-    }
-  }
-  return nullptr;
-}
-
-// Writes the touch rotation straight into the game's camera yaw and pitch,
-// the way Xenia Canary Mousehook does for Call of Duty. Returns false when
-// the game is in a menu (the camera base pointer is null), so the pending
-// rotation is dropped instead of being applied later.
-[[maybe_unused]] bool ApplyCallOfDutyCameraDelta(
-    Memory* memory, const IOSTouchCameraBuild& build,
-    const IOSTouchPoint& degrees) {
-  if (degrees.x == 0.0f && degrees.y == 0.0f) {
-    return false;
-  }
-  const auto* base_pointer =
-      memory->TranslateVirtual<xe::be<uint32_t>*>(build.base_pointer_address);
-  if (!base_pointer) {
-    return false;
-  }
-  const uint32_t base_address = static_cast<uint32_t>(*base_pointer);
-  if (base_address == 0) {
-    return false;
-  }
-  const auto* fovscale_pointer =
-      memory->TranslateVirtual<xe::be<float>*>(build.fovscale_address);
-  if (!fovscale_pointer) {
-    return false;
-  }
-  const IOSTouchPoint scaled = ScaleIOSTouchCameraForFov(
-      degrees, static_cast<float>(*fovscale_pointer));
-  const uint32_t yaw_address =
-      base_address + static_cast<uint32_t>(build.yaw_offset);
-  const uint32_t pitch_address = yaw_address - 4u;
-  auto* yaw = memory->TranslateVirtual<xe::be<float>*>(yaw_address);
-  auto* pitch = memory->TranslateVirtual<xe::be<float>*>(pitch_address);
-  if (!yaw || !pitch) {
-    return false;
-  }
-  const float yaw_value = static_cast<float>(*yaw);
-  const float pitch_value = static_cast<float>(*pitch);
-  // A rightward finger swipe turns right (yaw decreases in the camera's
-  // coordinate system); a downward swipe looks down.
-  *yaw = yaw_value - scaled.x;
-  *pitch = pitch_value + scaled.y;
-  return true;
-}
-
 }  // namespace
 
 TouchInputDriver::TouchInputDriver(xe::ui::Window* window,
@@ -362,8 +299,6 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   // see their controller unplugged.
   if (!state.gameplay_enabled) {
     runtime_model_->ResetLookTravel();
-    runtime_model_->ConsumeCameraLookDegrees();
-    runtime_model_->SetDirectCameraActive(false);
     has_look_poll_time_ = false;
     return X_ERROR_SUCCESS;
   }
@@ -374,12 +309,6 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   out_state->gamepad.thumb_ly = state.thumb_ly;
   out_state->gamepad.thumb_rx = state.thumb_rx;
   out_state->gamepad.thumb_ry = state.thumb_ry;
-
-  // Direct camera is off for now. On device the WaW camera write suppressed
-  // the swipe-look stick, and touch aim did not turn the camera. Keep the
-  // swipe-look stick path for every title until the camera hook is verified.
-  runtime_model_->ConsumeCameraLookDegrees();
-  runtime_model_->SetDirectCameraActive(false);
 
   // Swipe look: deliver the finger travel accumulated since the previous poll
   // as this frame's stick output. Consuming on the sampling side makes the
