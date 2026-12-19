@@ -442,7 +442,7 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   // with no stick deadzone, response curve or release tail.
   const IOSTouchPoint camera_degrees =
       runtime_model_->ConsumeCameraLookDegrees();
-  const auto* ks = kernel::kernel_state();
+  auto* ks = kernel::kernel_state();
   if (ks) {
     auto module = ks->GetExecutableModule();
     const void* module_pointer = module.get();
