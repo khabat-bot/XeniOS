@@ -5184,9 +5184,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
             ? touch_time - capture_it->last_touch_timestamp
             : std::max(current_time - capture_it->last_motion_time, 1.0 / 240.0);
     if (const auto* tuning = LookTuningForCapture(control, secondary_behavior_state)) {
+      capture_it->swipe_look_active = true;
       UpdateSwipeLook(*capture_it, touch, event, self, *tuning, runtime_model_);
     } else {
       capture_it->swipe_look = {};
+      capture_it->swipe_look_active = false;
     }
     using xe::hid::touch::IOSTouchAnalogOutput;
     if (EffectiveControlDragOutput(control) == IOSTouchAnalogOutput::kMove) {
@@ -5264,6 +5266,11 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     }
     const CGPoint release_point = [touch locationInView:self];
     capture_it->current_point = release_point;
+    if (capture_it->swipe_look_active) {
+      // Drop the queued turn when the look finger lifts, so the camera stops
+      // on release instead of coasting through the rest of the queue.
+      runtime_model_->ResetLookTravel();
+    }
     if (cancelled) {
       [self clearSwipeMoveForControlIndex:capture_it->control_index];
     }

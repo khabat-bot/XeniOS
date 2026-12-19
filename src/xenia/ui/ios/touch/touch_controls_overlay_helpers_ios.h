@@ -70,6 +70,8 @@ struct TouchCaptureState {
   // The touch's own time of its last sample (UITouch.timestamp).
   NSTimeInterval last_touch_timestamp = 0.0;
   xe::hid::touch::IOSTouchSwipeLook swipe_look;
+  // True while this capture feeds swipe-look travel to the HID driver.
+  bool swipe_look_active = false;
   // A second face button pressed with this one: the thumb rests between them.
   NSUInteger chord_control_index = NSNotFound;
   // Eight-way D-pad: the directions held (xe::hid::touch::IOSTouchDpadDirection bits), for a
