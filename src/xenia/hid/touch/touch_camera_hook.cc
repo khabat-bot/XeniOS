@@ -72,9 +72,13 @@ IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image, size_t image_size,
   const int64_t shift = int64_t(cg_fov_address) - int64_t(build.cg_fov_address);
   const int64_t base_pointer = int64_t(build.base_pointer_address) + shift;
   const int64_t fovscale = int64_t(build.fovscale_address) + shift;
+  const int64_t viewangles =
+      build.viewangles_address != 0 ? int64_t(build.viewangles_address) + shift
+                                    : 0;
   if (base_pointer <= 0 ||
       base_pointer > std::numeric_limits<uint32_t>::max() || fovscale <= 0 ||
-      fovscale > std::numeric_limits<uint32_t>::max()) {
+      fovscale > std::numeric_limits<uint32_t>::max() || viewangles < 0 ||
+      viewangles > std::numeric_limits<uint32_t>::max()) {
     return addresses;
   }
   addresses.valid = true;
@@ -82,6 +86,7 @@ IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image, size_t image_size,
   addresses.base_pointer_address = static_cast<uint32_t>(base_pointer);
   addresses.yaw_offset = build.yaw_offset;
   addresses.fovscale_address = static_cast<uint32_t>(fovscale);
+  addresses.viewangles_address = static_cast<uint32_t>(viewangles);
   addresses.shift = shift;
   addresses.build = &build;
   return addresses;

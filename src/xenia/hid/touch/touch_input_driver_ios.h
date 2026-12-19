@@ -52,14 +52,12 @@ namespace touch {
 //     because the emulator (which owns the driver) is torn down before the
 //     UIKit hierarchy.
 
-// Diagnostic probe for the direct camera. The scan showed the camera the game
-// renders turns with the right stick: a rotation matrix in the image data at
-// 0x824DE84C, right next to the fovscale at 0x824DE870 (Mousehook's fovscale
-// address) and a likely degree pair at 0x824DE8C8/0x824DE8CC, and blocks in
-// the heap at 0xB41A379C and 0xB47EBE2C, not at the angles the direct camera
-// writes. Watch those ranges and log the floats that change between polls
-// while the swipe look stick is pushed, so the live camera angles in degrees
-// and their addresses show up. Temporary: remove once found.
+// Diagnostic probe for the direct camera. The live camera angles were found
+// in the image data: yaw at 0x824DE844, with the 3x3 view axis right after
+// it and the pitch in the float before it. Watch the image block around
+// them and log the floats that change between polls while the swipe look
+// stick is pushed, to confirm the direct camera writes stick. Temporary:
+// remove once the direct camera is confirmed.
 struct IOSTouchCameraProbe {
   struct Range {
     uint32_t address = 0;

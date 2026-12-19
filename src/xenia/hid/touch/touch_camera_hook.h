@@ -29,20 +29,30 @@ namespace touch {
 // |cg_fov_address| points at the cg_fovMin name in the retail image (it only
 // checks the first four bytes, "cg_f"), so the scan accepts cg_fovMin,
 // cg_fov and cg_fovScale.
+//
+// |viewangles_address| is the live camera yaw in the image's data section,
+// in degrees; pitch is the float right before it. The game keeps a {pitch,
+// yaw, roll} vector in front of its 3x3 view axis and turns that camera
+// with the right stick, while Mousehook's camera structure behind
+// |base_pointer_address| is never read by the retail single-player image.
+// A build with viewangles_address writes the view angles; a build without
+// one writes at |base_pointer_address| + |yaw_offset|.
 struct IOSTouchCameraBuild {
   const char* name;
   uint32_t cg_fov_address;
   uint32_t base_pointer_address;
   int32_t yaw_offset;
   uint32_t fovscale_address;
+  uint32_t viewangles_address;
   std::array<uint64_t, 2> module_hashes;
 };
 
 // Call of Duty: World at War, retail single-player and multiplayer. The
-// reference addresses are the TU7 ones from Xenia Canary Mousehook. The module
-// hashes are the TU7 and TU0 ones from the game-patches database: they choose
-// the single-player or multiplayer camera table when the title version is
-// known.
+// reference addresses are the TU7 ones from Xenia Canary Mousehook; the
+// single-player viewangles address is the retail image's live camera yaw,
+// right before the cg_fovScale value. The module hashes are the TU7 and TU0
+// ones from the game-patches database: they choose the single-player or
+// multiplayer camera table when the title version is known.
 inline constexpr uint32_t kCallOfDutyWaWTitleId = 0x4156081Cu;
 inline constexpr std::array<IOSTouchCameraBuild, 2> kCameraBuilds = {{
     {"Call of Duty: World at War (single-player)",
@@ -50,12 +60,14 @@ inline constexpr std::array<IOSTouchCameraBuild, 2> kCameraBuilds = {{
      0x849355D4u,
      0xEAEC,
      0x824DE870u,
+     0x824DE844u,
      {0xA9B2C3C903AF90EEULL, 0x0BDCF02C29127A3DULL}},
     {"Call of Duty: World at War (multiplayer)",
      0x82012704u,
      0x824AEBF0u,
      0x9D64,
      0x85914734u,
+     0u,
      {0x56E69D05A9F15D2BULL, 0xD6558E4102CC32D6ULL}},
 }};
 
@@ -67,6 +79,7 @@ struct IOSTouchCameraAddresses {
   uint32_t base_pointer_address = 0;
   int32_t yaw_offset = 0;
   uint32_t fovscale_address = 0;
+  uint32_t viewangles_address = 0;
   int64_t shift = 0;
   const IOSTouchCameraBuild* build = nullptr;
 };

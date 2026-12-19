@@ -197,6 +197,7 @@ TEST_CASE("Direct camera scales for zoom and follows a moved cg_f name") {
 
   REQUIRE(kCameraBuilds.size() == 2);
   REQUIRE(kCameraBuilds[0].yaw_offset != kCameraBuilds[1].yaw_offset);
+  REQUIRE(kCameraBuilds[0].viewangles_address != 0);
 
   // A title update can move the data section: a cg_f name is found in the
   // image and every camera address moves with it. The TU0 single-player hash
@@ -221,6 +222,9 @@ TEST_CASE("Direct camera scales for zoom and follows a moved cg_f name") {
   REQUIRE(shifted.fovscale_address ==
           static_cast<uint32_t>(int64_t(kCameraBuilds[0].fovscale_address) +
                                 shift));
+  REQUIRE(shifted.viewangles_address ==
+          static_cast<uint32_t>(int64_t(kCameraBuilds[0].viewangles_address) +
+                                shift));
 
   // With no known module hash, the table whose reference is nearest wins.
   const auto nearest =
@@ -243,6 +247,7 @@ TEST_CASE("Direct camera scales for zoom and follows a moved cg_f name") {
   REQUIRE(exact.shift == 0);
   REQUIRE(exact.base_pointer_address == kCameraBuilds[0].base_pointer_address);
   REQUIRE(exact.fovscale_address == kCameraBuilds[0].fovscale_address);
+  REQUIRE(exact.viewangles_address == kCameraBuilds[0].viewangles_address);
 
   // The cg_fov name itself at the reference address also needs no scan.
   std::vector<uint8_t> exact_cg_fov_image(reference_offset + 0x20, 0);
