@@ -100,22 +100,25 @@ load_store_ops = {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
                   48, 49, 50, 51, 52, 53, 54, 55}
 wanted_imms = {0xEAEC, 0xEAE8, 0xEAF0, 0xEAE4}
 matches = []
-for off in range(0, len(image) - 4, 4):
+code_start = base + 0x0D0000
+code_end = code_start + 0x3A0EBC
+for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
+    off = va - base
     w = struct.unpack_from(">I", image, off)[0]
     op = w >> 26
     imm = w & 0xFFFF
     if imm in wanted_imms and (op in load_store_ops or op in (14, 15)):
-        matches.append(base + off)
+        matches.append(va)
 print(f"field offset matches: {len(matches)}")
 clusters = []
 for va in matches:
-    if any(abs(va - c) < 0x100 for c in clusters):
+    if any(abs(va - c) < 0x40 for c in clusters):
         continue
     clusters.append(va)
-print("clusters:", " ".join(f"{c:08X}" for c in clusters[:60]))
-for va in clusters[:24]:
+print("clusters:", " ".join(f"{c:08X}" for c in clusters[:80]))
+for va in clusters[:40]:
     print(f"--- around {va:08X} ---")
-    dump(va - 0x40, 48)
+    dump(va - 0x30, 40)
 
 sys.exit(0)
 
