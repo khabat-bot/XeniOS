@@ -135,12 +135,14 @@ void UpdateSwipeLook(
     capture.swipe_look.AddSample(delta, time, time - previous_time,
                                  tuning.smoothing);
     if (runtime_model) {
-      // Always sum the travel in degrees. The HID driver keeps it only for a
-      // verified Call of Duty camera hook and drops it for every other title.
-      runtime_model->AddCameraLookDegrees(
-          xe::hid::touch::TouchDirectCameraDegreesForDelta(
-              delta, look_strength, points_per_full_scale, vertical_scale,
-              tuning));
+      // Hand the travel to the HID driver, which turns it into right-stick
+      // output over the next frames. The turn amount follows finger distance,
+      // so a fast flick turns at least as far as a slow drag of the same
+      // length instead of being clipped at full stick.
+      runtime_model->AddLookTravel(
+          xe::hid::touch::TouchSwipeLookTravelForDelta(
+              {static_cast<float>(delta.x), static_cast<float>(delta.y)},
+              look_strength, points_per_full_scale, vertical_scale, tuning));
     }
     previous_time = time;
     previous_point = point;
@@ -4585,40 +4587,10 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
     }
   }
 
-  // Keep the stick stable between touch samples, but only a live capture can
-  // drive it. End/cancel discards the capture instead of replaying a tail.
+  // Swipe look is added by the HID driver when it polls (see
+  // TouchInputDriver::GetState): it consumes the travel handed over in
+  // UpdateSwipeLook.
   const float look_hold_seconds = TouchLookHoldSeconds();
-  const float look_strength = look_hold_seconds / kDefaultSwipeLookStrength;
-  const float look_distance = TouchLookPointsPerFullScale();
-  const float vertical_scale = TouchLookVerticalScale();
-  const auto magnitude_squared = [](int16_t x, int16_t y) {
-    return static_cast<uint32_t>(x * x) + static_cast<uint32_t>(y * y);
-  };
-  uint32_t strongest_look = magnitude_squared(state.thumb_rx, state.thumb_ry);
-  for (const TouchCaptureState& capture : active_captures_) {
-    if (capture.control_index >= control_count) {
-      continue;
-    }
-    const auto& control = controls[capture.control_index];
-    const auto secondary =
-        ResolveTouchInteractionBehaviorState(control.secondary_behavior, capture, current_time);
-    const auto* tuning = LookTuningForCapture(control, secondary);
-    if (!tuning) {
-      continue;
-    }
-    const auto stick = capture.swipe_look.StickAt(
-        current_time, *tuning, look_distance, vertical_scale, look_strength, held_look_scale);
-    const int16_t rx = xe::hid::touch::TouchAxisFromUnit(stick.x);
-    const int16_t ry = xe::hid::touch::TouchAxisFromUnit(stick.y);
-    const uint32_t swipe_magnitude = magnitude_squared(rx, ry);
-    // Choose a whole vector instead of combining axes from different fingers.
-    if (swipe_magnitude > strongest_look) {
-      strongest_look = swipe_magnitude;
-      state.thumb_rx = rx;
-      state.thumb_ry = ry;
-      state.swipe_look_stick = true;
-    }
-  }
   // Per-axis max-magnitude blending lets several swipe Move controls
   // contribute while still allowing the per-control hold/decay tail to keep
   // low-FPS gameplay polls observing transient motions.

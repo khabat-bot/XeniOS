@@ -83,6 +83,13 @@ float TouchLookSampleScale(float sample_seconds, float hold_seconds);
 IOSTouchPoint TouchDirectCameraDegreesForDelta(
     IOSTouchPoint delta, float look_scale, float points_per_full_scale,
     float vertical_scale, const IOSTouchAnalogTuning& tuning);
+// Converts one finger move into swipe-look travel, in stick-seconds. The turn
+// amount follows finger distance, not finger speed: a fast flick queues the
+// same travel as a slow drag of the same length, so a fast flick can never
+// turn the camera less than a slow drag.
+IOSTouchPoint TouchSwipeLookTravelForDelta(
+    IOSTouchPoint delta, float look_scale, float points_per_full_scale,
+    float vertical_scale, const IOSTouchAnalogTuning& tuning);
 // Converts accumulated swipe-look travel (in stick-seconds) into the right
 // thumb output for one emulated frame. `travel` is consumed in place. Output
 // stays zero while the accumulated travel is too small to clear the thumb

@@ -282,6 +282,26 @@ IOSTouchPoint TouchDirectCameraDegreesForDelta(
   return {x, y};
 }
 
+IOSTouchPoint TouchSwipeLookTravelForDelta(
+    IOSTouchPoint delta, float look_scale, float points_per_full_scale,
+    float vertical_scale, const IOSTouchAnalogTuning& tuning) {
+  const float safe_points_per_full_scale =
+      std::clamp(points_per_full_scale, 1.0f, 64.0f);
+  const float clamped_look_scale = std::clamp(look_scale, 0.05f, 8.0f);
+  // One point of travel at the default Look Strength queues the same stick
+  // time that the swipe-look stick used to deliver while the finger moved at
+  // that speed. The stick path clipped at full stick, so a fast flick lost
+  // travel; queuing it keeps the turn equal to the finger distance.
+  const float stick_seconds_per_point =
+      clamped_look_scale * kSwipeLookReferenceSeconds /
+      safe_points_per_full_scale;
+  const IOSTouchPoint direction = ScaleTouchAnalogDirection(
+      {delta.x, -delta.y * std::clamp(vertical_scale, 0.25f, 4.0f)},
+      tuning);
+  return {direction.x * stick_seconds_per_point,
+          direction.y * stick_seconds_per_point};
+}
+
 namespace {
 
 // Guests apply their own right-thumb deadzone (~0.2-0.25 in most 360
