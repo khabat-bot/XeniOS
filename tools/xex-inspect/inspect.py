@@ -91,7 +91,7 @@ def dump(start_va, count):
         print(f"{start_va + k * 4:08X}: {w:08X} {dis(w, start_va + k * 4)}")
 
 if focus:
-    dump(focus - 0x80, 80)
+    dump(focus - 0x40, 160)
     sys.exit(0)
 
 for needle in (b"cg_fov\x00", b"cg_fovScale\x00", b"cg_fovMin\x00"):
