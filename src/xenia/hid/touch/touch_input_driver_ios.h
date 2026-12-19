@@ -97,11 +97,8 @@ class TouchInputDriver final : public InputDriver {
   float direct_camera_probe_start_pitch_ = 0.0f;
   float direct_camera_probe_expected_yaw_ = 0.0f;
   float direct_camera_probe_expected_pitch_ = 0.0f;
-  // Last time a nonzero swipe-look stick was published. A probe starts only
-  // after the stick has been quiet, so the game's aim smoothing can not move
-  // the camera during the check.
-  std::chrono::steady_clock::time_point last_swipe_look_stick_time_{};
-  bool has_swipe_look_stick_time_ = false;
+  float direct_camera_probe_pending_x_ = 0.0f;
+  float direct_camera_probe_pending_y_ = 0.0f;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;
   uint64_t last_keystroke_field_ = 0;
