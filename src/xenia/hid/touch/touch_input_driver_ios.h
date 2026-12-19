@@ -52,28 +52,23 @@ namespace touch {
 //     because the emulator (which owns the driver) is torn down before the
 //     UIKit hierarchy.
 
-// Diagnostic probe for the direct camera. On a poll where the swipe look
-// stick turns the camera, it snapshots the camera structure and the game's
-// writable data pages, and on the next poll logs the floats that the game
-// changed. That shows which memory the live camera angles actually sit in.
-// Temporary: remove once the camera offset is confirmed.
+// Diagnostic probe for the direct camera. The direct camera's writes at the
+// offset Mousehook uses stay in memory, but the game never reads them: its
+// camera turns with its own angles somewhere else. While the swipe look stick
+// turns the game's camera, the probe snapshots one 32 MB chunk of the 512 MB
+// physical heap (or of the image) on each poll with the stick pushed, compares
+// it on the next poll and logs the adjacent float pairs that changed like a
+// pitch/yaw pair (one within +-90, the next within +-360). That finds the
+// live camera angles to write instead. Temporary: remove once found.
 struct IOSTouchCameraProbe {
-  struct Page {
-    uint32_t address = 0;
-    std::vector<uint8_t> bytes;
-  };
-  std::vector<Page> pages;
+  std::vector<uint8_t> snapshot;
+  uint32_t snapshot_address = 0;
   bool has_snapshot = false;
-  int scans = 0;
-  int compares = 0;
-  int writes_logged = 0;
-  int readbacks_logged = 0;
-  int stick_logs = 0;
+  int next_chunk = 0;
+  int chunks_compared = 0;
+  int pairs_logged = 0;
   int16_t stick_rx = 0;
   int16_t stick_ry = 0;
-  uint32_t base = 0;
-  uint32_t image_base = 0;
-  bool pending_readback = false;
 };
 
 class TouchInputDriver final : public InputDriver {

@@ -13,10 +13,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
-#include <string>
 #include <utility>
 
-#include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/logging.h"
 #include "xenia/cpu/xex_module.h"
 #include "xenia/hid/touch/touch_camera_hook.h"
@@ -375,88 +373,163 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
 
 // --- Temporary camera probe ----------------------------------------------
 //
-// The direct camera writes the camera angles at the offset Mousehook uses.
-// When that does not turn the game's camera, the game keeps its live angles
-// somewhere else, or overwrites this copy. The probe finds the live angles:
-// on a poll where the swipe look stick is pushed it snapshots the camera
-// structure and the game's writable data pages, and on the next poll logs the
-// floats the game changed while turning its camera. It also logs whether the
-// angles the direct camera writes are still there on the following poll.
+// The direct camera writes the camera angles at the offset Mousehook uses, and
+// those writes stay in memory, but the game never reads them: it keeps its
+// live camera angles somewhere else. The probe finds them: on a poll where
+// the swipe look stick is pushed it snapshots one 32 MB chunk of the 512 MB
+// physical heap (or of the image), compares it on the next poll, and logs the
+// adjacent float pairs that changed like a pitch/yaw pair while the game
+// turned its own camera. Temporary: remove once the angles are found.
 
-constexpr uint32_t kCameraProbeHeapRange = 0x200000;
-constexpr uint32_t kCameraProbeMinStick = 10000;
+constexpr uint32_t kCameraProbeHeapBase = 0xA0000000;
+constexpr uint32_t kCameraProbeHeapSize = 0x20000000;  // 512 MB
+constexpr uint32_t kCameraProbeChunkSize = 0x2000000;  // 32 MB
+constexpr int kCameraProbeHeapChunks =
+    int(kCameraProbeHeapSize / kCameraProbeChunkSize);
+constexpr int kCameraProbeChunkCount = kCameraProbeHeapChunks + 2;  // image
+constexpr int kCameraProbeMinStick = 10000;
+constexpr float kCameraProbeMinChange = 0.02f;
+constexpr float kCameraProbeMaxChange = 60.0f;
+constexpr int kCameraProbePairsPerChunk = 24;
+constexpr int kCameraProbePairsTotal = 400;
 
-bool CameraProbeReadable(Memory* memory, uint32_t address, uint32_t size) {
-  if (!memory || !size || address + size < address) {
-    return false;
-  }
-  const auto access = memory->QueryRangeAccess(address, size);
-  return access == xe::memory::PageAccess::kReadWrite ||
-         access == xe::memory::PageAccess::kReadOnly;
+float CameraProbeReadFloat(const uint8_t* bytes) {
+  float value;
+  std::memcpy(&value, bytes, sizeof(value));
+  return xe::byte_swap(value);
 }
 
-// Reads the camera yaw and pitch the direct hook writes. Returns false when
-// the camera pointer or the angle storage is not there (a menu).
-bool ReadCallOfDutyCameraAngles(Memory* memory,
-                                const IOSTouchCameraAddresses& camera,
-                                float* out_yaw, float* out_pitch) {
-  if (!memory || !camera.valid) {
+bool CameraProbeInAngleRange(float old_value, float new_value, float limit) {
+  return std::fabs(old_value) <= limit && std::fabs(new_value) <= limit;
+}
+
+// The chunk's guest address and size: the 512 MB physical heap in 32 MB
+// chunks, then the executable image in 32 MB chunks.
+bool CameraProbeChunk(kernel::KernelState* ks, int chunk,
+                      uint32_t* out_address, uint32_t* out_size) {
+  if (chunk < 0) {
     return false;
   }
-  const auto* base_pointer =
-      memory->TranslateVirtual<xe::be<uint32_t>*>(camera.base_pointer_address);
-  if (!base_pointer) {
+  if (chunk < kCameraProbeHeapChunks) {
+    *out_address =
+        kCameraProbeHeapBase + uint32_t(chunk) * kCameraProbeChunkSize;
+    *out_size = kCameraProbeChunkSize;
+    return true;
+  }
+  if (!ks) {
     return false;
   }
-  const uint32_t base_address = static_cast<uint32_t>(*base_pointer);
-  if (!base_address) {
+  auto module = ks->GetExecutableModule();
+  if (!module) {
     return false;
   }
-  const uint32_t yaw_address =
-      base_address + static_cast<uint32_t>(camera.yaw_offset);
-  const uint32_t pitch_address = yaw_address - 4u;
-  if (!memory->LookupHeap(yaw_address) || !memory->LookupHeap(pitch_address)) {
+  auto* xex = module->xex_module();
+  if (!xex) {
     return false;
   }
-  const auto* yaw = memory->TranslateVirtual<xe::be<float>*>(yaw_address);
-  const auto* pitch = memory->TranslateVirtual<xe::be<float>*>(pitch_address);
-  if (!yaw || !pitch) {
+  const uint32_t image_base = xex->base_address();
+  const uint32_t image_size = image_base ? xex->image_size() : 0;
+  if (!image_base || !image_size) {
     return false;
   }
-  if (out_yaw) {
-    *out_yaw = static_cast<float>(*yaw);
+  const uint32_t offset =
+      uint32_t(chunk - kCameraProbeHeapChunks) * kCameraProbeChunkSize;
+  if (offset >= image_size) {
+    return false;
   }
-  if (out_pitch) {
-    *out_pitch = static_cast<float>(*pitch);
-  }
+  *out_address = image_base + offset;
+  *out_size = std::min(kCameraProbeChunkSize, image_size - offset);
   return true;
 }
 
-void AddCameraProbePages(Memory* memory, IOSTouchCameraProbe* probe,
-                         uint32_t start, uint32_t size, uint32_t page_size) {
-  if (!memory || !probe || !page_size || !size) {
+void SnapshotCameraProbeChunk(Memory* memory, kernel::KernelState* ks,
+                              IOSTouchCameraProbe* probe, int16_t stick_rx,
+                              int16_t stick_ry) {
+  uint32_t address = 0;
+  uint32_t size = 0;
+  if (!CameraProbeChunk(ks, probe->next_chunk, &address, &size)) {
     return;
   }
-  const uint32_t end = start + size;
-  if (end < start) {
+  const auto* data = memory->TranslateVirtual<const uint8_t*>(address);
+  if (!data) {
     return;
   }
-  const uint32_t page_mask = page_size - 1;
-  for (uint32_t address = start & ~page_mask; address < end;) {
-    if (CameraProbeReadable(memory, address, page_size)) {
-      IOSTouchCameraProbe::Page page;
-      page.address = address;
-      page.bytes.resize(page_size);
-      std::memcpy(page.bytes.data(),
-                  memory->TranslateVirtual<const uint8_t*>(address),
-                  page_size);
-      probe->pages.push_back(std::move(page));
-    }
-    if (address > 0xFFFFFFFFu - page_size) {
-      break;
-    }
-    address += page_size;
+  probe->snapshot.resize(size);
+  std::memcpy(probe->snapshot.data(), data, size);
+  probe->snapshot_address = address;
+  probe->stick_rx = stick_rx;
+  probe->stick_ry = stick_ry;
+  probe->has_snapshot = true;
+  probe->next_chunk++;
+  XELOGI(
+      "iOS touch camera probe: snapshot chunk {:08X} ({:X} bytes), stick "
+      "({}, {})",
+      address, size, stick_rx, stick_ry);
+}
+
+// Compares the chunk with the memory now and logs the adjacent float pairs
+// that changed like a pitch/yaw pair: the first within +-90, the next within
+// +-360 (or the other way round), both changing by an angle-sized amount.
+void CompareCameraProbeChunk(Memory* memory, IOSTouchCameraProbe* probe) {
+  const uint8_t* snapshot = probe->snapshot.data();
+  const uint32_t size = uint32_t(probe->snapshot.size());
+  const auto* current =
+      memory->TranslateVirtual<const uint8_t*>(probe->snapshot_address);
+  if (!snapshot || !current) {
+    probe->has_snapshot = false;
+    probe->snapshot.clear();
+    return;
   }
+  int pairs = 0;
+  int logged = 0;
+  for (uint32_t offset = 0; offset + 8 <= size; offset += 4) {
+    uint32_t old0_bits, old1_bits, new0_bits, new1_bits;
+    std::memcpy(&old0_bits, snapshot + offset, 4);
+    std::memcpy(&old1_bits, snapshot + offset + 4, 4);
+    std::memcpy(&new0_bits, current + offset, 4);
+    std::memcpy(&new1_bits, current + offset + 4, 4);
+    if (old0_bits == new0_bits || old1_bits == new1_bits) {
+      continue;
+    }
+    const float old0 = CameraProbeReadFloat(snapshot + offset);
+    const float new0 = CameraProbeReadFloat(current + offset);
+    const float old1 = CameraProbeReadFloat(snapshot + offset + 4);
+    const float new1 = CameraProbeReadFloat(current + offset + 4);
+    if (!std::isfinite(old0) || !std::isfinite(new0) ||
+        !std::isfinite(old1) || !std::isfinite(new1)) {
+      continue;
+    }
+    const float change0 = std::fabs(new0 - old0);
+    const float change1 = std::fabs(new1 - old1);
+    if (change0 < kCameraProbeMinChange || change0 > kCameraProbeMaxChange ||
+        change1 < kCameraProbeMinChange || change1 > kCameraProbeMaxChange) {
+      continue;
+    }
+    const bool pitch_first =
+        CameraProbeInAngleRange(old0, new0, 90.0f) &&
+        CameraProbeInAngleRange(old1, new1, 360.0f);
+    const bool yaw_first =
+        CameraProbeInAngleRange(old0, new0, 360.0f) &&
+        CameraProbeInAngleRange(old1, new1, 90.0f);
+    if (!pitch_first && !yaw_first) {
+      continue;
+    }
+    pairs++;
+    if (logged < kCameraProbePairsPerChunk &&
+        probe->pairs_logged < kCameraProbePairsTotal) {
+      logged++;
+      probe->pairs_logged++;
+      XELOGI("iOS touch camera probe: pair {:08X} {} {} -> {}, {} -> {}",
+             probe->snapshot_address + offset,
+             pitch_first ? "P/Y" : "Y/P", old0, new0, old1, new1);
+    }
+  }
+  XELOGI("iOS touch camera probe: chunk {:08X}, stick ({}, {}): {} pairs",
+         probe->snapshot_address, probe->stick_rx, probe->stick_ry, pairs);
+  probe->chunks_compared++;
+  probe->has_snapshot = false;
+  probe->snapshot.clear();
+  probe->snapshot.shrink_to_fit();
 }
 
 void ProbeCallOfDutyCamera(Memory* memory, kernel::KernelState* ks,
@@ -466,139 +539,16 @@ void ProbeCallOfDutyCamera(Memory* memory, kernel::KernelState* ks,
   if (!memory || !ks || !camera.valid || !probe) {
     return;
   }
-  if (!probe->has_snapshot) {
-    if (probe->scans >= 2 ||
-        (std::abs(int32_t(stick_rx)) < kCameraProbeMinStick &&
-         std::abs(int32_t(stick_ry)) < kCameraProbeMinStick)) {
-      return;
-    }
-    probe->pages.clear();
-    probe->base = 0;
-    probe->image_base = 0;
-    probe->stick_rx = stick_rx;
-    probe->stick_ry = stick_ry;
-    const auto* base_pointer = memory->TranslateVirtual<xe::be<uint32_t>*>(
-        camera.base_pointer_address);
-    if (base_pointer) {
-      probe->base = static_cast<uint32_t>(*base_pointer);
-    }
-    if (probe->base > kCameraProbeHeapRange) {
-      const auto* heap = memory->LookupHeap(probe->base);
-      AddCameraProbePages(memory, probe,
-                          probe->base - kCameraProbeHeapRange,
-                          kCameraProbeHeapRange * 2,
-                          heap ? heap->page_size() : 0x10000u);
-    }
-    if (auto module = ks->GetExecutableModule()) {
-      if (auto* xex = module->xex_module()) {
-        const uint32_t image_base = xex->base_address();
-        const uint32_t image_size = image_base ? xex->image_size() : 0;
-        probe->image_base = image_base;
-        const auto* image_heap = memory->LookupHeap(image_base);
-        const uint32_t page_size =
-            image_heap ? image_heap->page_size() : 0x10000u;
-        if (image_base && image_size && page_size) {
-          for (uint32_t address = probe->image_base;
-               address - probe->image_base < image_size;) {
-            xex2_section_type section_type = XEX_SECTION_CODE;
-            if (xex->GetPageSectionType(address, &section_type) &&
-                section_type == XEX_SECTION_DATA &&
-                CameraProbeReadable(memory, address, page_size)) {
-              IOSTouchCameraProbe::Page page;
-              page.address = address;
-              page.bytes.resize(page_size);
-              std::memcpy(page.bytes.data(),
-                          memory->TranslateVirtual<const uint8_t*>(address),
-                          page_size);
-              probe->pages.push_back(std::move(page));
-            }
-            if (address > 0xFFFFFFFFu - page_size) {
-              break;
-            }
-            address += page_size;
-          }
-        }
-      }
-    }
-    probe->has_snapshot = true;
-    XELOGI(
-        "iOS touch camera probe: snapshot stick ({}, {}), base {:08X}, image "
-        "base {:08X}, {} pages",
-        stick_rx, stick_ry, probe->base, probe->image_base,
-        probe->pages.size());
-    return;
+  // The chunk snapshotted on the previous stick poll is compared first, so
+  // the game has run a frame with that stick in between.
+  if (probe->has_snapshot) {
+    CompareCameraProbeChunk(memory, probe);
   }
-
-  // Compare the snapshot with memory now: the game has run a frame with the
-  // stick from the snapshot poll.
-  struct Change {
-    uint32_t address;
-    float change;
-    float old_value;
-    float new_value;
-  };
-  std::vector<Change> changes;
-  for (const auto& page : probe->pages) {
-    const auto* current =
-        memory->TranslateVirtual<const uint8_t*>(page.address);
-    if (!current) {
-      continue;
-    }
-    for (size_t offset = 0; offset + 4 <= page.bytes.size(); offset += 4) {
-      float old_value, new_value;
-      std::memcpy(&old_value, page.bytes.data() + offset, 4);
-      std::memcpy(&new_value, current + offset, 4);
-      old_value = xe::byte_swap(old_value);
-      new_value = xe::byte_swap(new_value);
-      if (!std::isfinite(old_value) || !std::isfinite(new_value)) {
-        continue;
-      }
-      if (std::fabs(old_value) > 1000.0f || std::fabs(new_value) > 1000.0f) {
-        continue;
-      }
-      const float change = std::fabs(new_value - old_value);
-      if (change < 0.0005f || change > 90.0f) {
-        continue;
-      }
-      changes.push_back(Change{page.address + uint32_t(offset), change,
-                               old_value, new_value});
-    }
+  if (probe->next_chunk < kCameraProbeChunkCount &&
+      (std::abs(int32_t(stick_rx)) >= kCameraProbeMinStick ||
+       std::abs(int32_t(stick_ry)) >= kCameraProbeMinStick)) {
+    SnapshotCameraProbeChunk(memory, ks, probe, stick_rx, stick_ry);
   }
-  std::sort(changes.begin(), changes.end(),
-            [](const Change& a, const Change& b) {
-              return a.change > b.change;
-            });
-  XELOGI("iOS touch camera probe: compare stick ({}, {}): {} floats changed",
-         probe->stick_rx, probe->stick_ry, changes.size());
-  if (changes.empty() && probe->compares < 3) {
-    // The game did not run a frame with the stick yet: keep the snapshot
-    // and look again on the next poll.
-    probe->compares++;
-    return;
-  }
-  const size_t log_count = std::min<size_t>(changes.size(), 64);
-  for (size_t i = 0; i < log_count; ++i) {
-    const Change& change = changes[i];
-    std::string label;
-    if (probe->base && change.address >= probe->base &&
-        change.address - probe->base < 0x1000000u) {
-      label = fmt::format("base+{:X}", change.address - probe->base);
-    } else if (probe->base && change.address < probe->base &&
-               probe->base - change.address < 0x1000000u) {
-      label = fmt::format("base-{:X}", probe->base - change.address);
-    } else if (probe->image_base && change.address >= probe->image_base) {
-      label = fmt::format("image+{:X}", change.address - probe->image_base);
-    } else {
-      label = fmt::format("{:08X}", change.address);
-    }
-    XELOGI("iOS touch camera probe: change {} ({}) {} -> {}", label,
-           change.change, change.old_value, change.new_value);
-  }
-  probe->pages.clear();
-  probe->pages.shrink_to_fit();
-  probe->has_snapshot = false;
-  probe->compares = 0;
-  probe->scans++;
 }
 
 void LogCameraHookResolution(uint32_t title_id, uint64_t module_hash,
@@ -742,12 +692,6 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       camera_hook_logged_target_ = true;
       LogCallOfDutyCameraTarget(ks->memory(), camera_hook_addresses_);
     }
-    float camera_before_yaw = 0.0f;
-    float camera_before_pitch = 0.0f;
-    const bool camera_before_read =
-        (camera_degrees.x != 0.0f || camera_degrees.y != 0.0f) &&
-        ReadCallOfDutyCameraAngles(ks->memory(), camera_hook_addresses_,
-                                   &camera_before_yaw, &camera_before_pitch);
     camera_applied = ApplyCallOfDutyCameraDelta(
         ks->memory(), camera_hook_addresses_, camera_degrees,
         &camera_target_ready);
@@ -759,49 +703,11 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
                camera_applied ? "wrote" : "could not write", camera_degrees.x,
                camera_degrees.y, camera_target_ready ? "ready" : "missing");
       }
-      if (camera_applied && camera_probe_.writes_logged < 24) {
-        float after_yaw = 0.0f;
-        float after_pitch = 0.0f;
-        const bool after_read = ReadCallOfDutyCameraAngles(
-            ks->memory(), camera_hook_addresses_, &after_yaw, &after_pitch);
-        XELOGI(
-            "iOS touch camera probe: write stick ({}, {}), angles ({}, {}) -> "
-            "({}, {})",
-            state.thumb_rx, state.thumb_ry,
-            camera_before_read ? camera_before_yaw : 0.0f,
-            camera_before_read ? camera_before_pitch : 0.0f,
-            after_read ? after_yaw : 0.0f,
-            after_read ? after_pitch : 0.0f);
-        camera_probe_.writes_logged++;
-        camera_probe_.pending_readback = true;
-      }
-    } else if (camera_probe_.pending_readback &&
-               camera_probe_.readbacks_logged < 24) {
-      float yaw = 0.0f;
-      float pitch = 0.0f;
-      if (ReadCallOfDutyCameraAngles(ks->memory(), camera_hook_addresses_,
-                                     &yaw, &pitch)) {
-        XELOGI("iOS touch camera probe: readback angles ({}, {})", yaw, pitch);
-        camera_probe_.readbacks_logged++;
-      }
     }
-    // The swipe look stick is passed on while the direct camera is probed, so
-    // the game turns its own camera with it and the probe can see where the
-    // live angles change. The direct camera writes stay on as well, so the
-    // readback still shows whether the game overwrites the angles it writes.
-    if (camera_probe_.stick_logs < 12 && camera_target_ready &&
-        (std::abs(int32_t(state.thumb_rx)) >= kCameraProbeMinStick ||
-         std::abs(int32_t(state.thumb_ry)) >= kCameraProbeMinStick)) {
-      float yaw = 0.0f;
-      float pitch = 0.0f;
-      if (ReadCallOfDutyCameraAngles(ks->memory(), camera_hook_addresses_,
-                                     &yaw, &pitch)) {
-        XELOGI(
-            "iOS touch camera probe: stick ({}, {}), assumed angles ({}, {})",
-            state.thumb_rx, state.thumb_ry, yaw, pitch);
-        camera_probe_.stick_logs++;
-      }
-    }
+    // The swipe look stick is passed on while the probe runs: the game turns
+    // its own camera with it, and the probe snapshots one 32 MB chunk of the
+    // heap (or of the image) per poll with the stick pushed, to find where
+    // the game keeps its live camera angles.
     ProbeCallOfDutyCamera(ks->memory(), ks, camera_hook_addresses_,
                           &camera_probe_, state.thumb_rx, state.thumb_ry);
   }
