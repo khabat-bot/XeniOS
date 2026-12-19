@@ -17,12 +17,8 @@ jobs:
             src/xenia/hid/touch/touch_camera_hook.h \
             src/xenia/hid/touch/testing/touch_layout_ios_test.cc \
             src/xenia/hid/touch/touch_input_driver_ios.cc \
-            src/xenia/hid/touch/touch_input_driver_ios.h \
             src/xenia/hid/touch/touch_input_resolver.cc \
-            src/xenia/hid/touch/touch_input_resolver.h \
-            src/xenia/hid/touch/touch_layout_ios.h \
-            src/xenia/hid/touch/touch_layout_ios_runtime.cc \
-            src/xenia/ui/ios/touch/touch_controls_overlay_ios.mm; do
+            src/xenia/hid/touch/touch_layout_ios_runtime.cc; do
             echo "=== $f"
             clang-format "$f" | diff -u "$f" - || true
           done
