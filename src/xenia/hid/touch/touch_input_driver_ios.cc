@@ -278,14 +278,52 @@ IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(Memory* memory,
   return resolved;
 }
 
+// Logs the camera pointer, fovscale and angles a first camera write will use,
+// so a wrong table or a moved camera structure shows up in the log.
+void LogCallOfDutyCameraTarget(Memory* memory,
+                               const IOSTouchCameraAddresses& camera) {
+  if (!memory) {
+    return;
+  }
+  const auto* base_pointer =
+      memory->TranslateVirtual<xe::be<uint32_t>*>(camera.base_pointer_address);
+  const uint32_t base_address =
+      base_pointer ? static_cast<uint32_t>(*base_pointer) : 0;
+  const auto* fovscale_pointer =
+      memory->TranslateVirtual<xe::be<float>*>(camera.fovscale_address);
+  const float fovscale =
+      fovscale_pointer ? static_cast<float>(*fovscale_pointer) : 0.0f;
+  const uint32_t yaw_address =
+      base_address + static_cast<uint32_t>(camera.yaw_offset);
+  const xe::be<float>* yaw = nullptr;
+  const xe::be<float>* pitch = nullptr;
+  if (base_address && memory->LookupHeap(yaw_address) &&
+      memory->LookupHeap(yaw_address - 4u)) {
+    yaw = memory->TranslateVirtual<xe::be<float>*>(yaw_address);
+    pitch = memory->TranslateVirtual<xe::be<float>*>(yaw_address - 4u);
+  }
+  XELOGI(
+      "iOS touch camera: pointer {:08X}, base {:08X}, fovscale {}, yaw {}, "
+      "pitch {}",
+      camera.base_pointer_address, base_address, fovscale,
+      yaw ? static_cast<float>(*yaw) : 0.0f,
+      pitch ? static_cast<float>(*pitch) : 0.0f);
+}
+
 // Writes the touch rotation straight into the game's camera yaw and pitch,
 // the way Xenia Canary Mousehook does for Call of Duty. Returns false when
 // the game is in a menu (the camera base pointer is null), so the pending
-// rotation is dropped instead of being applied later.
+// rotation is dropped instead of being applied later. |out_target_ready| is
+// true whenever the camera angles can be written right now, even with no
+// pending rotation.
 bool ApplyCallOfDutyCameraDelta(Memory* memory,
                                 const IOSTouchCameraAddresses& camera,
-                                const IOSTouchPoint& degrees) {
-  if (degrees.x == 0.0f && degrees.y == 0.0f) {
+                                const IOSTouchPoint& degrees,
+                                bool* out_target_ready) {
+  if (out_target_ready) {
+    *out_target_ready = false;
+  }
+  if (!memory) {
     return false;
   }
   const auto* base_pointer =
@@ -302,8 +340,6 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   if (!fovscale_pointer) {
     return false;
   }
-  const IOSTouchPoint scaled =
-      ScaleIOSTouchCameraForFov(degrees, static_cast<float>(*fovscale_pointer));
   const uint32_t yaw_address =
       base_address + static_cast<uint32_t>(camera.yaw_offset);
   const uint32_t pitch_address = yaw_address - 4u;
@@ -315,6 +351,14 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   if (!yaw || !pitch) {
     return false;
   }
+  if (out_target_ready) {
+    *out_target_ready = true;
+  }
+  if (degrees.x == 0.0f && degrees.y == 0.0f) {
+    return false;
+  }
+  const float fovscale = static_cast<float>(*fovscale_pointer);
+  const IOSTouchPoint scaled = ScaleIOSTouchCameraForFov(degrees, fovscale);
   const float yaw_value = static_cast<float>(*yaw);
   const float pitch_value = static_cast<float>(*pitch);
   if (!std::isfinite(yaw_value) || !std::isfinite(pitch_value)) {
@@ -448,6 +492,7 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       camera_hook_resolved_ = true;
       camera_hook_module_ = module_pointer;
       camera_hook_last_write_ = -1;
+      camera_hook_logged_target_ = false;
       uint64_t module_hash = 0;
       camera_hook_addresses_ =
           ResolveCallOfDutyCameraHook(ks->memory(), ks, &module_hash);
@@ -459,23 +504,34 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   }
   runtime_model_->SetDirectCameraActive(camera_hook_addresses_.valid);
   bool camera_applied = false;
+  bool camera_target_ready = false;
   if (camera_hook_addresses_.valid && ks) {
+    if (!camera_hook_logged_target_ &&
+        (camera_degrees.x != 0.0f || camera_degrees.y != 0.0f)) {
+      camera_hook_logged_target_ = true;
+      LogCallOfDutyCameraTarget(ks->memory(), camera_hook_addresses_);
+    }
     camera_applied = ApplyCallOfDutyCameraDelta(
-        ks->memory(), camera_hook_addresses_, camera_degrees);
+        ks->memory(), camera_hook_addresses_, camera_degrees,
+        &camera_target_ready);
     if (camera_degrees.x != 0.0f || camera_degrees.y != 0.0f) {
       const int write_state = camera_applied ? 1 : 0;
       if (camera_hook_last_write_ != write_state) {
         camera_hook_last_write_ = write_state;
-        XELOGI("iOS touch camera: {} touch camera delta ({}, {})",
-               camera_applied ? "wrote" : "could not write", camera_degrees.x,
-               camera_degrees.y);
+        XELOGI(
+            "iOS touch camera: {} touch camera delta ({}, {}), target {}",
+            camera_applied ? "wrote" : "could not write", camera_degrees.x,
+            camera_degrees.y, camera_target_ready ? "ready" : "missing");
       }
     }
     // Suppress only the swipe-look stick, so touch does not turn the camera
     // twice. A Look Stick (a MoveStick driving the right thumb) still works.
-    // If the camera pointer is not there (a menu, or a wrong guess at a moved
-    // data section), the swipe-look stick below still drives the camera.
-    if (camera_applied && state.swipe_look_stick) {
+    // Suppress it whenever the camera target exists, not only on polls with
+    // new travel, so the swipe stick's decaying tail cannot add a second,
+    // game-smoothed turn between camera writes. If the camera pointer is not
+    // there (a menu, or a wrong guess at a moved data section), the swipe-look
+    // stick below still drives the camera.
+    if (camera_target_ready && state.swipe_look_stick) {
       out_state->gamepad.thumb_rx = 0;
       out_state->gamepad.thumb_ry = 0;
     }
