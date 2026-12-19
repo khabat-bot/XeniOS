@@ -92,8 +92,8 @@ IOSTouchPoint TouchSwipeLookTravelForDelta(
     float vertical_scale, const IOSTouchAnalogTuning& tuning);
 // Converts accumulated swipe-look travel (in stick-seconds) into the right
 // thumb output for one emulated frame. `travel` is consumed in place. Output
-// is the plain stick value with no deadzone or minimum, so a little travel
-// still turns the camera and the turn stays equal to finger distance.
+// is lifted just above the right-stick deadzone most games apply, so slow
+// drags still turn the camera, and the travel scale sets how fast.
 IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds);
 
 // Eight-way D-pad directions, as bits.

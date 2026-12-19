@@ -154,6 +154,29 @@ TEST_CASE("Touch input resolver clamps swipe-look vectors") {
   REQUIRE(scaled.y == Approx(-0.25f));
 }
 
+TEST_CASE("Swipe look travel scale reaches full stick at a natural swipe speed") {
+  IOSTouchAnalogTuning tuning;
+  // Swipe Distance 3.5 pt, Look Strength at maximum (2x): full stick needs
+  // about 420 pt/s, and the queued travel for that speed is one 60 Hz frame.
+  const IOSTouchPoint travel =
+      TouchSwipeLookTravelForDelta(IOSTouchPoint{7.0f, 0.0f}, 2.0f, 3.5f,
+                                   1.0f, tuning);
+  REQUIRE(travel.x == Approx(1.0f / 60.0f));
+  REQUIRE(travel.y == Approx(0.0f));
+
+  IOSTouchPoint queued = travel;
+  const IOSTouchPoint output =
+      ConsumeTouchLookTravel(&queued, 1.0f / 60.0f);
+  REQUIRE(output.x == Approx(1.0f));
+  REQUIRE(queued.x == Approx(0.0f));
+
+  // A slow drag queues proportionally less travel.
+  const IOSTouchPoint slow =
+      TouchSwipeLookTravelForDelta(IOSTouchPoint{0.875f, 0.0f}, 2.0f, 3.5f,
+                                   1.0f, tuning);
+  REQUIRE(slow.x == Approx(0.125f / 60.0f));
+}
+
 TEST_CASE("Direct camera maps finger travel to camera degrees") {
   IOSTouchAnalogTuning tuning;
   const auto degrees = TouchDirectCameraDegreesForDelta(
@@ -307,17 +330,17 @@ TEST_CASE("Touch look travel turns into frame-rate independent stick output") {
   IOSTouchPoint output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
   REQUIRE(output.x == Approx(0.0f));
 
-  // 0.01 stick-seconds over one 60 Hz frame is 0.6 stick, with no deadzone,
-  // and it is consumed.
+  // 0.01 stick-seconds over one 60 Hz frame is 0.6 effective stick, lifted
+  // above the 0.2 game deadzone (0.2 + 0.8 * 0.6 = 0.68), and it is consumed.
   travel = IOSTouchPoint{0.01f, 0.0f};
   output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
-  REQUIRE(output.x == Approx(0.6f));
+  REQUIRE(output.x == Approx(0.68f));
   REQUIRE(travel.x == Approx(0.0f));
 
   // The same travel split over one 120 Hz frame gives the same rotation.
   travel = IOSTouchPoint{0.005f, 0.0f};
   output = ConsumeTouchLookTravel(&travel, 1.0f / 120.0f);
-  REQUIRE(output.x == Approx(0.6f));
+  REQUIRE(output.x == Approx(0.68f));
   REQUIRE(travel.x == Approx(0.0f));
 
   // A guest polling faster than 240 Hz must still consume travel. Dropping
@@ -336,18 +359,18 @@ TEST_CASE("Touch look travel turns into frame-rate independent stick output") {
   }
   REQUIRE(std::hypot(travel.x, travel.y) < 1e-3f);
 
-  // Small travel turns the camera too: 0.001 stick-seconds at 60 Hz is 0.06
-  // stick, with no deadzone or minimum.
+  // Small travel still clears the game deadzone instead of turning nothing:
+  // 0.001 stick-seconds is 0.06 effective stick, output 0.2 + 0.8 * 0.06.
   travel = IOSTouchPoint{0.001f, 0.0f};
   output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
-  REQUIRE(output.x == Approx(0.06f));
+  REQUIRE(output.x == Approx(0.248f));
   REQUIRE(travel.x == Approx(0.0f));
 
-  // Tiny travel is consumed in proportion, not held or dropped.
+  // Travel far below one frame's useful amount is held, not dropped.
   travel = IOSTouchPoint{0.0001f, 0.0f};
   output = ConsumeTouchLookTravel(&travel, 1.0f / 60.0f);
-  REQUIRE(output.x == Approx(0.006f));
-  REQUIRE(travel.x == Approx(0.0f));
+  REQUIRE(output.x == Approx(0.0f));
+  REQUIRE(travel.x == Approx(0.0001f));
 
   // A long stall is capped so the camera does not snap on resume.
   travel = IOSTouchPoint{0.0f, 0.0f};
