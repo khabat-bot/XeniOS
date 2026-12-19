@@ -17,6 +17,7 @@
 #include <utility>
 
 #include "xenia/base/logging.h"
+#include "xenia/hid/touch/touch_camera_hook.h"
 #include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -219,6 +220,124 @@ void ApplyControlCapabilities(const IOSTouchControlDefinition& control,
   }
 }
 
+// Direct camera check. The probe turns the camera by at least this many
+// degrees with the swipe-look stick off, then reads the camera angles back.
+constexpr float kCameraProbeDegrees = 8.0f;
+constexpr float kCameraProbeToleranceDegrees = 3.0f;
+constexpr float kCameraProbeRelativeTolerance = 0.35f;
+constexpr float kCameraProbeTimeoutSeconds = 0.30f;
+constexpr float kCameraProbeQuietSeconds = 0.15f;
+
+float WrapAngleDegrees(float degrees) {
+  float wrapped = std::fmod(degrees + 180.0f, 360.0f);
+  if (wrapped < 0.0f) {
+    wrapped += 360.0f;
+  }
+  return wrapped - 180.0f;
+}
+
+const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(
+    Memory* memory, uint32_t title_id) {
+  if (!memory || title_id != kCallOfDutyWaWTitleId) {
+    return nullptr;
+  }
+  for (const auto& build : kCameraBuilds) {
+    if (build.title_id != title_id) {
+      continue;
+    }
+    const auto* signature =
+        memory->TranslateVirtual<xe::be<uint32_t>*>(build.cg_fov_address);
+    if (signature &&
+        static_cast<uint32_t>(*signature) == kCameraCgFovValue) {
+      return &build;
+    }
+  }
+  return nullptr;
+}
+
+struct CallOfDutyCameraTarget {
+  bool valid = false;
+  uint32_t yaw_address = 0;
+  uint32_t pitch_address = 0;
+  float fovscale = 1.0f;
+};
+
+// The base pointer is null outside a match (menus, loading), so the caller
+// falls back to the swipe-look stick until the camera exists.
+bool ResolveCallOfDutyCameraTarget(Memory* memory,
+                                   const IOSTouchCameraBuild& build,
+                                   CallOfDutyCameraTarget* target) {
+  if (!memory || !target) {
+    return false;
+  }
+  const auto* base_pointer =
+      memory->TranslateVirtual<xe::be<uint32_t>*>(build.base_pointer_address);
+  if (!base_pointer) {
+    return false;
+  }
+  const uint32_t base_address = static_cast<uint32_t>(*base_pointer);
+  if (base_address == 0) {
+    return false;
+  }
+  const auto* fovscale_pointer =
+      memory->TranslateVirtual<xe::be<float>*>(build.fovscale_address);
+  if (!fovscale_pointer) {
+    return false;
+  }
+  target->yaw_address =
+      base_address + static_cast<uint32_t>(build.yaw_offset);
+  target->pitch_address = target->yaw_address - 4u;
+  target->fovscale = static_cast<float>(*fovscale_pointer);
+  target->valid = true;
+  return true;
+}
+
+bool ReadCallOfDutyCameraAngles(Memory* memory,
+                                const CallOfDutyCameraTarget& target,
+                                float* yaw, float* pitch) {
+  if (!memory || !target.valid) {
+    return false;
+  }
+  const auto* yaw_pointer =
+      memory->TranslateVirtual<xe::be<float>*>(target.yaw_address);
+  const auto* pitch_pointer =
+      memory->TranslateVirtual<xe::be<float>*>(target.pitch_address);
+  if (!yaw_pointer || !pitch_pointer) {
+    return false;
+  }
+  *yaw = static_cast<float>(*yaw_pointer);
+  *pitch = static_cast<float>(*pitch_pointer);
+  return true;
+}
+
+// Writes the touch rotation straight into the game's camera yaw and pitch,
+// the same way Xenia Canary Mousehook does for Call of Duty.
+bool ApplyCallOfDutyCameraDelta(Memory* memory,
+                                const CallOfDutyCameraTarget& target,
+                                const IOSTouchPoint& degrees,
+                                IOSTouchPoint* applied_out) {
+  if (degrees.x == 0.0f && degrees.y == 0.0f) {
+    return false;
+  }
+  auto* yaw = memory->TranslateVirtual<xe::be<float>*>(target.yaw_address);
+  auto* pitch = memory->TranslateVirtual<xe::be<float>*>(target.pitch_address);
+  if (!yaw || !pitch) {
+    return false;
+  }
+  const IOSTouchPoint scaled =
+      ScaleIOSTouchCameraForFov(degrees, target.fovscale);
+  const float yaw_value = static_cast<float>(*yaw);
+  const float pitch_value = static_cast<float>(*pitch);
+  // A rightward finger swipe turns right (yaw decreases in the camera's
+  // coordinate system); a downward swipe looks down.
+  *yaw = yaw_value - scaled.x;
+  *pitch = pitch_value + scaled.y;
+  if (applied_out) {
+    *applied_out = scaled;
+  }
+  return true;
+}
+
 }  // namespace
 
 TouchInputDriver::TouchInputDriver(xe::ui::Window* window,
@@ -299,7 +418,12 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   // see their controller unplugged.
   if (!state.gameplay_enabled) {
     runtime_model_->ResetLookTravel();
+    runtime_model_->ConsumeCameraLookDegrees();
     has_look_poll_time_ = false;
+    direct_camera_probe_active_ = false;
+    direct_camera_probe_baseline_ = false;
+    direct_camera_probe_confirm_reads_ = 0;
+    has_swipe_look_stick_time_ = false;
     return X_ERROR_SUCCESS;
   }
   out_state->gamepad.buttons = state.buttons;
@@ -310,11 +434,155 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   out_state->gamepad.thumb_rx = state.thumb_rx;
   out_state->gamepad.thumb_ry = state.thumb_ry;
 
+  const auto now = std::chrono::steady_clock::now();
+  if (state.swipe_look_stick &&
+      (state.thumb_rx != 0 || state.thumb_ry != 0)) {
+    last_swipe_look_stick_time_ = now;
+    has_swipe_look_stick_time_ = true;
+  }
+
+  // Direct camera: for a supported Call of Duty build, write finger travel
+  // straight into the game's camera. The swipe-look stick goes through the
+  // game's aim smoothing, which ramps the turn speed up from zero at the start
+  // of each swipe; the camera write turns at once. The hook stays off until a
+  // short probe proves the game's camera follows the writes. While the probe
+  // runs it turns the swipe-look stick off; if the camera does not follow, the
+  // stick stays on for the rest of the session.
+  const IOSTouchPoint camera_degrees =
+      runtime_model_->ConsumeCameraLookDegrees();
+  const auto* ks = kernel::kernel_state();
+  Memory* memory = ks ? ks->memory() : nullptr;
+  const IOSTouchCameraBuild* camera_build =
+      (ks && memory) ? FindCallOfDutyCameraBuild(memory, ks->title_id())
+                     : nullptr;
+  if (camera_build != direct_camera_build_) {
+    direct_camera_build_ = camera_build;
+    direct_camera_state_ = DirectCameraState::kUnchecked;
+    direct_camera_probe_active_ = false;
+    direct_camera_probe_baseline_ = false;
+    direct_camera_probe_confirm_reads_ = 0;
+  }
+  const bool has_camera_degrees =
+      camera_degrees.x != 0.0f || camera_degrees.y != 0.0f;
+  bool direct_camera_drives_look = false;
+  if (camera_build && direct_camera_state_ != DirectCameraState::kFailed) {
+    CallOfDutyCameraTarget target;
+    const bool has_target =
+        ResolveCallOfDutyCameraTarget(memory, *camera_build, &target);
+    if (direct_camera_state_ == DirectCameraState::kUnchecked && has_target) {
+      const bool quiet =
+          !has_swipe_look_stick_time_ ||
+          std::chrono::duration<float>(now - last_swipe_look_stick_time_)
+                  .count() >= kCameraProbeQuietSeconds;
+      if (!direct_camera_probe_active_ && quiet && has_camera_degrees) {
+        direct_camera_probe_active_ = true;
+        direct_camera_probe_baseline_ = true;
+        direct_camera_probe_confirm_reads_ = 0;
+        direct_camera_probe_start_ = now;
+        has_swipe_look_stick_time_ = false;
+      }
+    }
+    if (direct_camera_probe_active_) {
+      float yaw = 0.0f;
+      float pitch = 0.0f;
+      const bool readable =
+          ReadCallOfDutyCameraAngles(memory, target, &yaw, &pitch);
+      if (!readable) {
+        direct_camera_probe_active_ = false;
+        direct_camera_probe_baseline_ = false;
+      } else if (direct_camera_probe_baseline_) {
+        // Take the start angles one frame after the stick went quiet, then
+        // start counting the rotation this hook writes.
+        direct_camera_probe_start_yaw_ = yaw;
+        direct_camera_probe_start_pitch_ = pitch;
+        direct_camera_probe_expected_yaw_ = 0.0f;
+        direct_camera_probe_expected_pitch_ = 0.0f;
+        direct_camera_probe_baseline_ = false;
+      } else {
+        const float actual_yaw =
+            WrapAngleDegrees(yaw - direct_camera_probe_start_yaw_);
+        const float actual_pitch = pitch - direct_camera_probe_start_pitch_;
+        const float expected_yaw =
+            WrapAngleDegrees(direct_camera_probe_expected_yaw_);
+        const float expected_pitch = direct_camera_probe_expected_pitch_;
+        const float expected_magnitude =
+            std::max(std::abs(expected_yaw), std::abs(expected_pitch));
+        const auto follows = [](float expected, float actual) {
+          return std::abs(WrapAngleDegrees(actual - expected)) <=
+                 std::max(kCameraProbeToleranceDegrees,
+                          std::abs(expected) *
+                              kCameraProbeRelativeTolerance);
+        };
+        const bool follows_yaw =
+            std::abs(expected_yaw) >= std::abs(expected_pitch)
+                ? follows(expected_yaw, actual_yaw)
+                : follows(expected_pitch, actual_pitch);
+        const auto fail_probe = [this]() {
+          direct_camera_state_ = DirectCameraState::kFailed;
+          direct_camera_probe_active_ = false;
+          direct_camera_probe_confirm_reads_ = 0;
+          XELOGI(
+              "iOS touch camera hook: game camera ignored the touch camera "
+              "writes; using the swipe-look stick");
+        };
+        if (direct_camera_probe_confirm_reads_ > 0) {
+          // No new writes now: the camera must still hold the angle the hook
+          // wrote, after the game had frames to overwrite it.
+          if (!follows_yaw) {
+            fail_probe();
+          } else if (++direct_camera_probe_confirm_reads_ >= 2) {
+            direct_camera_state_ = DirectCameraState::kWorking;
+            direct_camera_probe_active_ = false;
+            direct_camera_probe_confirm_reads_ = 0;
+            XELOGI(
+                "iOS touch camera hook: game camera follows the touch camera "
+                "writes");
+          }
+        } else if (expected_magnitude >= kCameraProbeDegrees) {
+          if (follows_yaw) {
+            direct_camera_probe_confirm_reads_ = 1;
+          } else {
+            fail_probe();
+          }
+        } else if (std::chrono::duration<float>(
+                       now - direct_camera_probe_start_)
+                       .count() >= kCameraProbeTimeoutSeconds) {
+          // Too little travel to judge. Keep the stick and try on a later
+          // swipe instead of holding the stick off.
+          direct_camera_probe_active_ = false;
+          direct_camera_probe_confirm_reads_ = 0;
+        }
+      }
+    }
+    if (direct_camera_state_ == DirectCameraState::kWorking) {
+      if (has_target && has_camera_degrees) {
+        ApplyCallOfDutyCameraDelta(memory, target, camera_degrees, nullptr);
+      }
+      direct_camera_drives_look = true;
+    } else if (direct_camera_probe_active_ && has_target) {
+      if (direct_camera_probe_confirm_reads_ == 0) {
+        IOSTouchPoint applied{};
+        if (has_camera_degrees &&
+            ApplyCallOfDutyCameraDelta(memory, target, camera_degrees,
+                                       &applied)) {
+          direct_camera_probe_expected_yaw_ -= applied.x;
+          direct_camera_probe_expected_pitch_ += applied.y;
+        }
+      }
+      direct_camera_drives_look = true;
+    }
+  }
+  if (direct_camera_drives_look && state.swipe_look_stick) {
+    // Suppress only the swipe-look stick, so touch does not turn the camera
+    // twice. A Look Stick (a MoveStick driving the right thumb) still works.
+    out_state->gamepad.thumb_rx = 0;
+    out_state->gamepad.thumb_ry = 0;
+  }
+
   // Swipe look: deliver the finger travel accumulated since the previous poll
   // as this frame's stick output. Consuming on the sampling side makes the
   // turned angle depend on travel and time, not on how often the overlay
   // published, so low frame rates no longer change the aim rate.
-  const auto now = std::chrono::steady_clock::now();
   float look_dt = 0.0f;
   if (has_look_poll_time_) {
     look_dt = std::chrono::duration<float>(now - last_look_poll_time_).count();

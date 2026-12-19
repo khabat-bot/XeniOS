@@ -23,6 +23,7 @@ namespace xe {
 namespace hid {
 namespace touch {
 class IOSTouchRuntimeModel;
+struct IOSTouchCameraBuild;
 }  // namespace touch
 }  // namespace hid
 }  // namespace xe
@@ -76,6 +77,31 @@ class TouchInputDriver final : public InputDriver {
   // swipe-look travel into per-frame stick output.
   std::chrono::steady_clock::time_point last_look_poll_time_{};
   bool has_look_poll_time_ = false;
+  // Direct camera hook: finger travel is written straight into the game's
+  // camera so touch aim does not go through the game's right-stick aim
+  // smoothing. The hook is checked against the game's own camera angles first.
+  // The swipe-look stick stays on until the check passes, so a build where
+  // the hook does not work still turns the camera with the stick.
+  enum class DirectCameraState : uint8_t {
+    kUnchecked = 0,
+    kWorking,
+    kFailed,
+  };
+  DirectCameraState direct_camera_state_ = DirectCameraState::kUnchecked;
+  const IOSTouchCameraBuild* direct_camera_build_ = nullptr;
+  bool direct_camera_probe_active_ = false;
+  bool direct_camera_probe_baseline_ = false;
+  int direct_camera_probe_confirm_reads_ = 0;
+  std::chrono::steady_clock::time_point direct_camera_probe_start_{};
+  float direct_camera_probe_start_yaw_ = 0.0f;
+  float direct_camera_probe_start_pitch_ = 0.0f;
+  float direct_camera_probe_expected_yaw_ = 0.0f;
+  float direct_camera_probe_expected_pitch_ = 0.0f;
+  // Last time a nonzero swipe-look stick was published. A probe starts only
+  // after the stick has been quiet, so the game's aim smoothing can not move
+  // the camera during the check.
+  std::chrono::steady_clock::time_point last_swipe_look_stick_time_{};
+  bool has_swipe_look_stick_time_ = false;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;
   uint64_t last_keystroke_field_ = 0;

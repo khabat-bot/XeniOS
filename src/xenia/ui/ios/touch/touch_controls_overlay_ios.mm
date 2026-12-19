@@ -115,10 +115,14 @@ const xe::hid::touch::IOSTouchAnalogTuning* LookTuningForCapture(
 
 void UpdateSwipeLook(
     TouchCaptureState& capture, UITouch* touch, UIEvent* event, UIView* view,
-    const xe::hid::touch::IOSTouchAnalogTuning& tuning) {
+    const xe::hid::touch::IOSTouchAnalogTuning& tuning,
+    xe::hid::touch::IOSTouchRuntimeModel* runtime_model) {
   CGPoint previous_point = capture.current_point;
   // UITouch timestamps use the same uptime clock as CACurrentMediaTime().
   CFTimeInterval previous_time = capture.last_touch_timestamp;
+  const float look_strength = TouchLookHoldSeconds() / kDefaultSwipeLookStrength;
+  const float points_per_full_scale = TouchLookPointsPerFullScale();
+  const float vertical_scale = TouchLookVerticalScale();
   auto add_sample = [&](UITouch* sample) {
     const CFTimeInterval time = sample.timestamp;
     if (time <= previous_time) {
@@ -130,6 +134,14 @@ void UpdateSwipeLook(
         static_cast<float>(point.y - previous_point.y)};
     capture.swipe_look.AddSample(delta, time, time - previous_time,
                                  tuning.smoothing);
+    if (runtime_model) {
+      // Always sum the travel in degrees. The HID driver keeps it only for a
+      // verified Call of Duty camera hook and drops it for every other title.
+      runtime_model->AddCameraLookDegrees(
+          xe::hid::touch::TouchDirectCameraDegreesForDelta(
+              delta, look_strength, points_per_full_scale, vertical_scale,
+              tuning));
+    }
     previous_time = time;
     previous_point = point;
   };
@@ -5200,7 +5212,7 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
             ? touch_time - capture_it->last_touch_timestamp
             : std::max(current_time - capture_it->last_motion_time, 1.0 / 240.0);
     if (const auto* tuning = LookTuningForCapture(control, secondary_behavior_state)) {
-      UpdateSwipeLook(*capture_it, touch, event, self, *tuning);
+      UpdateSwipeLook(*capture_it, touch, event, self, *tuning, runtime_model_);
     } else {
       capture_it->swipe_look = {};
     }
