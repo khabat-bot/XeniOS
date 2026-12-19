@@ -304,10 +304,13 @@ IOSTouchPoint TouchSwipeLookTravelForDelta(
 
 namespace {
 
-// Guests apply their own right-thumb deadzone (~0.2-0.25 in most 360
-// shooters), so a smaller stick value would be ignored. Travel that cannot be
-// delivered above that floor is kept for a later frame instead of dropped.
-constexpr float kMinTouchLookStick = 0.22f;
+// Travel is already measured in rotation with the guest deadzone removed, so
+// the stick sent to the guest must add that deadzone back: a little travel
+// gives a stick just above the guest deadzone, and a full frame of travel
+// gives full stick. Sending travel as a raw stick value made the guest remove
+// its deadzone a second time, so slow fine movement turned nothing. Travel
+// below this effective stick is kept for a later frame instead of dropped.
+constexpr float kMinTouchLookEffectiveStick = 0.02f;
 // Ceiling on undelivered travel, so a stalled poll cannot snap the camera.
 constexpr float kMaxTouchLookTravelSeconds = 0.25f;
 
@@ -334,18 +337,20 @@ IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds) {
     return IOSTouchPoint{};
   }
   const float exact_stick = magnitude / safe_dt;
-  if (exact_stick < kMinTouchLookStick) {
+  if (exact_stick < kMinTouchLookEffectiveStick) {
     return IOSTouchPoint{};
   }
-  const float stick = std::min(exact_stick, 1.0f);
+  const float effective_stick = std::min(exact_stick, 1.0f);
   const float direction_x = travel->x / magnitude;
   const float direction_y = travel->y / magnitude;
-  const float consumed = stick * safe_dt;
+  const float consumed = effective_stick * safe_dt;
   travel->x -= direction_x * consumed;
   travel->y -= direction_y * consumed;
   if (std::hypot(travel->x, travel->y) <= 1e-6f) {
     *travel = IOSTouchPoint{};
   }
+  const float stick = kSwipeLookGameDeadzone +
+                      (1.0f - kSwipeLookGameDeadzone) * effective_stick;
   return IOSTouchPoint{direction_x * stick, direction_y * stick};
 }
 
