@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+    # ci/** branches are Apple build-only runs: apple-publish.yml builds the
+    # test IPA there, so the desktop CI does not need to run.
+    branches-ignore:
+      - 'ci/**'
     paths-ignore:
       - '*.md'
       - 'docs/**'

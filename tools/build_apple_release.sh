@@ -40,8 +40,7 @@ Options:
   --stamp-bundle PATH  Stamp version/attestation metadata into an existing .app bundle and exit
   --platform NAME      Platform for --stamp-bundle (ios|macos)
   --ios-bundle-id ID   Bundle identifier stamped into packaged iOS IPAs
-                       (default: com.xenios.jp for attested stable releases,
-                       random com.xenios.<id> otherwise)
+                       (default: com.xenios.jp)
   --random-ios-bundle-id
                        Force a random iOS bundle identifier for this package
   --ios-min VERSION    iOS minimum version (default: 26.0)
@@ -60,7 +59,7 @@ Notes:
   -G "Ninja Multi-Config" -DCMAKE_SYSTEM_NAME=iOS ...); this script builds
   its xenia-app target. The same goes for the macOS tree (cmake -S . -B DIR
   -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64).
-- The Mac app ships as XeniOS.app (com.xenios). It is ad-hoc signed unless
+- The Mac app ships as XeniOS.app (com.xenios.jp). It is ad-hoc signed unless
   XENIOS_MACOS_SIGN_IDENTITY names a Developer ID Application identity in the
   keychain; then it is signed with the hardened runtime, and the DMG is
   notarized and stapled when XENIOS_NOTARY_PROFILE (a notarytool keychain
@@ -551,7 +550,7 @@ bundle_executable_path() {
 }
 
 # Copies the CMake-built Mac app (Xenia-edge.app) out of the build tree as
-# XeniOS.app with identifier com.xenios, the Mac naming XeniOS adopted after
+# XeniOS.app with identifier com.xenios.jp, the Mac naming XeniOS adopted after
 # 2.0.1 (which shipped Xenia-edge.app, com.xenia.edge).
 stage_macos_app() {
   local built_app="$1"
@@ -564,7 +563,7 @@ stage_macos_app() {
   plist="$(bundle_plist_path "$staged_app")" || die "Info.plist not found in $staged_app"
   plist_set_string "$plist" "CFBundleName" "XeniOS"
   plist_set_string "$plist" "CFBundleDisplayName" "XeniOS"
-  plist_set_string "$plist" "CFBundleIdentifier" "com.xenios"
+  plist_set_string "$plist" "CFBundleIdentifier" "com.xenios.jp"
   local executable_name
   executable_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$plist")"
   if [ "$executable_name" != "XeniOS" ]; then
@@ -837,12 +836,7 @@ fi
 if [ "$force_random_ios_bundle_id" -eq 1 ]; then
   ios_bundle_id="$(generate_random_ios_bundle_identifier)"
 elif [ -z "$ios_bundle_id" ]; then
-  if [ "$build_channel" = "release" ] && [ "$release_stage" = "stable" ] &&
-      [ -n "$attestation_key" ]; then
-    ios_bundle_id="com.xenios.jp"
-  else
-    ios_bundle_id="$(generate_random_ios_bundle_identifier)"
-  fi
+  ios_bundle_id="com.xenios.jp"
 fi
 validate_bundle_identifier "$ios_bundle_id" || die "invalid iOS bundle identifier: $ios_bundle_id"
 if [ -n "$diagnostics_url" ] && [[ ! "$diagnostics_url" =~ ^https://[^/[:space:]]+(/[^[:space:]]*)?$ ]]; then
