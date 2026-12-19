@@ -371,27 +371,30 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   return true;
 }
 
-// --- Temporary camera probe ----------------------------------------------
+// --- Temporary camera probe ------------------------------------------------
 //
 // The direct camera writes the camera angles at the offset Mousehook uses, and
 // those writes stay in memory, but the game never reads them: it keeps its
-// live camera angles somewhere else. The probe finds them: on a poll where
-// the swipe look stick is pushed it snapshots one 32 MB chunk of the 512 MB
-// physical heap (or of the image), compares it on the next poll, and logs the
-// adjacent float pairs that changed like a pitch/yaw pair while the game
-// turned its own camera. Temporary: remove once the angles are found.
+// live camera somewhere else. The probe finds it: on every poll it compares
+// the image block around Mousehook's fovscale (0x824DE870, which holds the
+// rotation matrix at 0x824DE84C and a likely angle pair at 0x824DE8C8 that
+// turned with the right stick) and the heap blocks that turned the same way
+// (0xB41A379C and 0xB47EBE2C) against the previous poll, and when the
+// previous poll's swipe look stick was pushed it logs every float that
+// changed and the stick that was pushed. Temporary: remove once the live
+// camera angles are found.
 
-constexpr uint32_t kCameraProbeHeapBase = 0xA0000000;
-constexpr uint32_t kCameraProbeHeapSize = 0x20000000;  // 512 MB
-constexpr uint32_t kCameraProbeChunkSize = 0x2000000;  // 32 MB
-constexpr int kCameraProbeHeapChunks =
-    int(kCameraProbeHeapSize / kCameraProbeChunkSize);
-constexpr int kCameraProbeChunkCount = kCameraProbeHeapChunks + 2;  // image
-constexpr int kCameraProbeMinStick = 10000;
-constexpr float kCameraProbeMinChange = 0.02f;
-constexpr float kCameraProbeMaxChange = 60.0f;
-constexpr int kCameraProbePairsPerChunk = 24;
-constexpr int kCameraProbePairsTotal = 400;
+constexpr int32_t kCameraProbeMinStick = 1000;
+constexpr int kCameraProbeMaxLogs = 400;
+
+// The heap blocks that changed like the camera while the swipe look stick
+// was pushed, at the addresses the heap scan found them in (512 MB physical
+// heap, 0xA0000000-based, for this title update).
+constexpr std::array<std::pair<uint32_t, uint32_t>, 2> kCameraProbeHeapRanges =
+    {{
+        {0xB41A3780, 0x120},
+        {0xB47EBE00, 0x180},
+    }};
 
 float CameraProbeReadFloat(const uint8_t* bytes) {
   float value;
@@ -399,156 +402,88 @@ float CameraProbeReadFloat(const uint8_t* bytes) {
   return xe::byte_swap(value);
 }
 
-bool CameraProbeInAngleRange(float old_value, float new_value, float limit) {
-  return std::fabs(old_value) <= limit && std::fabs(new_value) <= limit;
-}
-
-// The chunk's guest address and size: the 512 MB physical heap in 32 MB
-// chunks, then the executable image in 32 MB chunks.
-bool CameraProbeChunk(kernel::KernelState* ks, int chunk,
-                      uint32_t* out_address, uint32_t* out_size) {
-  if (chunk < 0) {
-    return false;
-  }
-  if (chunk < kCameraProbeHeapChunks) {
-    *out_address =
-        kCameraProbeHeapBase + uint32_t(chunk) * kCameraProbeChunkSize;
-    *out_size = kCameraProbeChunkSize;
-    return true;
-  }
-  if (!ks) {
-    return false;
-  }
-  auto module = ks->GetExecutableModule();
-  if (!module) {
-    return false;
-  }
-  auto* xex = module->xex_module();
-  if (!xex) {
-    return false;
-  }
-  const uint32_t image_base = xex->base_address();
-  const uint32_t image_size = image_base ? xex->image_size() : 0;
-  if (!image_base || !image_size) {
-    return false;
-  }
-  const uint32_t offset =
-      uint32_t(chunk - kCameraProbeHeapChunks) * kCameraProbeChunkSize;
-  if (offset >= image_size) {
-    return false;
-  }
-  *out_address = image_base + offset;
-  *out_size = std::min(kCameraProbeChunkSize, image_size - offset);
-  return true;
-}
-
-void SnapshotCameraProbeChunk(Memory* memory, kernel::KernelState* ks,
-                              IOSTouchCameraProbe* probe, int16_t stick_rx,
-                              int16_t stick_ry) {
-  uint32_t address = 0;
-  uint32_t size = 0;
-  if (!CameraProbeChunk(ks, probe->next_chunk, &address, &size)) {
-    return;
-  }
-  const auto* data = memory->TranslateVirtual<const uint8_t*>(address);
-  if (!data) {
-    return;
-  }
-  probe->snapshot.resize(size);
-  std::memcpy(probe->snapshot.data(), data, size);
-  probe->snapshot_address = address;
-  probe->stick_rx = stick_rx;
-  probe->stick_ry = stick_ry;
-  probe->has_snapshot = true;
-  probe->next_chunk++;
-  XELOGI(
-      "iOS touch camera probe: snapshot chunk {:08X} ({:X} bytes), stick "
-      "({}, {})",
-      address, size, stick_rx, stick_ry);
-}
-
-// Compares the chunk with the memory now and logs the adjacent float pairs
-// that changed like a pitch/yaw pair: the first within +-90, the next within
-// +-360 (or the other way round), both changing by an angle-sized amount.
-void CompareCameraProbeChunk(Memory* memory, IOSTouchCameraProbe* probe) {
-  const uint8_t* snapshot = probe->snapshot.data();
-  const uint32_t size = uint32_t(probe->snapshot.size());
-  const auto* current =
-      memory->TranslateVirtual<const uint8_t*>(probe->snapshot_address);
-  if (!snapshot || !current) {
-    probe->has_snapshot = false;
-    probe->snapshot.clear();
-    return;
-  }
-  int pairs = 0;
-  int logged = 0;
-  for (uint32_t offset = 0; offset + 8 <= size; offset += 4) {
-    uint32_t old0_bits, old1_bits, new0_bits, new1_bits;
-    std::memcpy(&old0_bits, snapshot + offset, 4);
-    std::memcpy(&old1_bits, snapshot + offset + 4, 4);
-    std::memcpy(&new0_bits, current + offset, 4);
-    std::memcpy(&new1_bits, current + offset + 4, 4);
-    if (old0_bits == new0_bits || old1_bits == new1_bits) {
-      continue;
-    }
-    const float old0 = CameraProbeReadFloat(snapshot + offset);
-    const float new0 = CameraProbeReadFloat(current + offset);
-    const float old1 = CameraProbeReadFloat(snapshot + offset + 4);
-    const float new1 = CameraProbeReadFloat(current + offset + 4);
-    if (!std::isfinite(old0) || !std::isfinite(new0) ||
-        !std::isfinite(old1) || !std::isfinite(new1)) {
-      continue;
-    }
-    const float change0 = std::fabs(new0 - old0);
-    const float change1 = std::fabs(new1 - old1);
-    if (change0 < kCameraProbeMinChange || change0 > kCameraProbeMaxChange ||
-        change1 < kCameraProbeMinChange || change1 > kCameraProbeMaxChange) {
-      continue;
-    }
-    const bool pitch_first =
-        CameraProbeInAngleRange(old0, new0, 90.0f) &&
-        CameraProbeInAngleRange(old1, new1, 360.0f);
-    const bool yaw_first =
-        CameraProbeInAngleRange(old0, new0, 360.0f) &&
-        CameraProbeInAngleRange(old1, new1, 90.0f);
-    if (!pitch_first && !yaw_first) {
-      continue;
-    }
-    pairs++;
-    if (logged < kCameraProbePairsPerChunk &&
-        probe->pairs_logged < kCameraProbePairsTotal) {
-      logged++;
-      probe->pairs_logged++;
-      XELOGI("iOS touch camera probe: pair {:08X} {} {} -> {}, {} -> {}",
-             probe->snapshot_address + offset,
-             pitch_first ? "P/Y" : "Y/P", old0, new0, old1, new1);
-    }
-  }
-  XELOGI("iOS touch camera probe: chunk {:08X}, stick ({}, {}): {} pairs",
-         probe->snapshot_address, probe->stick_rx, probe->stick_ry, pairs);
-  probe->chunks_compared++;
-  probe->has_snapshot = false;
-  probe->snapshot.clear();
-  probe->snapshot.shrink_to_fit();
-}
-
 void ProbeCallOfDutyCamera(Memory* memory, kernel::KernelState* ks,
                            const IOSTouchCameraAddresses& camera,
                            IOSTouchCameraProbe* probe, int16_t stick_rx,
                            int16_t stick_ry) {
-  if (!memory || !ks || !camera.valid || !probe) {
+  (void)ks;
+  if (!memory || !camera.valid || !probe) {
     return;
   }
-  // The chunk snapshotted on the previous stick poll is compared first, so
-  // the game has run a frame with that stick in between.
-  if (probe->has_snapshot) {
-    CompareCameraProbeChunk(memory, probe);
+  if (probe->ranges.empty()) {
+    constexpr uint32_t kImageRangeBeforeFovscale = 0x70;
+    constexpr uint32_t kImageRangeSize = 0x140;
+    if (camera.fovscale_address < kImageRangeBeforeFovscale) {
+      return;
+    }
+    probe->ranges.resize(1 + kCameraProbeHeapRanges.size());
+    probe->ranges[0].address =
+        camera.fovscale_address - kImageRangeBeforeFovscale;
+    probe->ranges[0].size = kImageRangeSize;
+    for (size_t i = 0; i < kCameraProbeHeapRanges.size(); ++i) {
+      probe->ranges[i + 1].address = kCameraProbeHeapRanges[i].first;
+      probe->ranges[i + 1].size = kCameraProbeHeapRanges[i].second;
+    }
   }
-  if (probe->next_chunk < kCameraProbeChunkCount &&
-      (std::abs(int32_t(stick_rx)) >= kCameraProbeMinStick ||
-       std::abs(int32_t(stick_ry)) >= kCameraProbeMinStick)) {
-    SnapshotCameraProbeChunk(memory, ks, probe, stick_rx, stick_ry);
+  const bool previous_stick_pushed =
+      std::abs(int32_t(probe->last_stick_rx)) >= kCameraProbeMinStick ||
+      std::abs(int32_t(probe->last_stick_ry)) >= kCameraProbeMinStick;
+  int changed = 0;
+  for (auto& range : probe->ranges) {
+    if (!range.address || range.size < 4 ||
+        !memory->LookupHeap(range.address) ||
+        !memory->LookupHeap(range.address + range.size - 4)) {
+      range.primed = false;
+      range.last.clear();
+      continue;
+    }
+    const auto* data = memory->TranslateVirtual<const uint8_t*>(range.address);
+    if (!data) {
+      range.primed = false;
+      range.last.clear();
+      continue;
+    }
+    if (!range.primed || range.last.size() != range.size) {
+      range.last.assign(data, data + range.size);
+      range.primed = true;
+      continue;
+    }
+    if (previous_stick_pushed) {
+      for (uint32_t offset = 0; offset + 4 <= range.size; offset += 4) {
+        uint32_t old_bits = 0;
+        uint32_t new_bits = 0;
+        std::memcpy(&old_bits, range.last.data() + offset, 4);
+        std::memcpy(&new_bits, data + offset, 4);
+        if (old_bits == new_bits) {
+          continue;
+        }
+        const float old_value =
+            CameraProbeReadFloat(range.last.data() + offset);
+        const float new_value = CameraProbeReadFloat(data + offset);
+        if (!std::isfinite(old_value) || !std::isfinite(new_value)) {
+          continue;
+        }
+        changed++;
+        if (probe->logs < kCameraProbeMaxLogs) {
+          probe->logs++;
+          XELOGI("iOS touch camera probe: watch {:08X} {} -> {}",
+                 range.address + offset, old_value, new_value);
+        }
+      }
+    }
+    std::memcpy(range.last.data(), data, range.size);
   }
+  if (previous_stick_pushed && changed > 0 &&
+      probe->logs < kCameraProbeMaxLogs) {
+    probe->logs++;
+    XELOGI(
+        "iOS touch camera probe: stick ({}, {}) -> ({}, {}), {} floats "
+        "changed",
+        probe->last_stick_rx, probe->last_stick_ry, stick_rx, stick_ry,
+        changed);
+  }
+  probe->last_stick_rx = stick_rx;
+  probe->last_stick_ry = stick_ry;
 }
 
 void LogCameraHookResolution(uint32_t title_id, uint64_t module_hash,
@@ -705,9 +640,9 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       }
     }
     // The swipe look stick is passed on while the probe runs: the game turns
-    // its own camera with it, and the probe snapshots one 32 MB chunk of the
-    // heap (or of the image) per poll with the stick pushed, to find where
-    // the game keeps its live camera angles.
+    // its own camera with it, and the probe logs the floats that change in
+    // the camera blocks of the image and the heap while the stick is pushed,
+    // to find where the game keeps its live camera angles.
     ProbeCallOfDutyCamera(ks->memory(), ks, camera_hook_addresses_,
                           &camera_probe_, state.thumb_rx, state.thumb_ry);
   }

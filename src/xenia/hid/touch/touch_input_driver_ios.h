@@ -52,23 +52,25 @@ namespace touch {
 //     because the emulator (which owns the driver) is torn down before the
 //     UIKit hierarchy.
 
-// Diagnostic probe for the direct camera. The direct camera's writes at the
-// offset Mousehook uses stay in memory, but the game never reads them: its
-// camera turns with its own angles somewhere else. While the swipe look stick
-// turns the game's camera, the probe snapshots one 32 MB chunk of the 512 MB
-// physical heap (or of the image) on each poll with the stick pushed, compares
-// it on the next poll and logs the adjacent float pairs that changed like a
-// pitch/yaw pair (one within +-90, the next within +-360). That finds the
-// live camera angles to write instead. Temporary: remove once found.
+// Diagnostic probe for the direct camera. The scan showed the camera the game
+// renders turns with the right stick: a rotation matrix in the image data at
+// 0x824DE84C, right next to the fovscale at 0x824DE870 (Mousehook's fovscale
+// address) and a likely degree pair at 0x824DE8C8/0x824DE8CC, and blocks in
+// the heap at 0xB41A379C and 0xB47EBE2C, not at the angles the direct camera
+// writes. Watch those ranges and log the floats that change between polls
+// while the swipe look stick is pushed, so the live camera angles in degrees
+// and their addresses show up. Temporary: remove once found.
 struct IOSTouchCameraProbe {
-  std::vector<uint8_t> snapshot;
-  uint32_t snapshot_address = 0;
-  bool has_snapshot = false;
-  int next_chunk = 0;
-  int chunks_compared = 0;
-  int pairs_logged = 0;
-  int16_t stick_rx = 0;
-  int16_t stick_ry = 0;
+  struct Range {
+    uint32_t address = 0;
+    uint32_t size = 0;
+    std::vector<uint8_t> last;
+    bool primed = false;
+  };
+  std::vector<Range> ranges;
+  int16_t last_stick_rx = 0;
+  int16_t last_stick_ry = 0;
+  int logs = 0;
 };
 
 class TouchInputDriver final : public InputDriver {
