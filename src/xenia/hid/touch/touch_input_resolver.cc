@@ -134,9 +134,9 @@ IOSTouchPoint TouchDirectCameraDegreesForDelta(
   const float safe_points_per_full_scale =
       std::clamp(points_per_full_scale, 1.0f, 64.0f);
   const float clamped_look_scale = std::clamp(look_scale, 0.05f, 8.0f);
-  const float degrees_per_point =
-      kDirectCameraDegreesPerFullScale * clamped_look_scale /
-      safe_points_per_full_scale;
+  const float degrees_per_point = kDirectCameraDegreesPerFullScale *
+                                  clamped_look_scale /
+                                  safe_points_per_full_scale;
   float x = delta.x * degrees_per_point *
             std::clamp(tuning.horizontal_scale, 0.1f, 4.0f);
   float y = delta.y * degrees_per_point *

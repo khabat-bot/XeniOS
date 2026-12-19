@@ -221,8 +221,9 @@ void ApplyControlCapabilities(const IOSTouchControlDefinition& control,
   }
 }
 
-IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(
-    Memory* memory, kernel::KernelState* ks, uint64_t* out_module_hash) {
+IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(Memory* memory,
+                                                    kernel::KernelState* ks,
+                                                    uint64_t* out_module_hash) {
   if (out_module_hash) {
     *out_module_hash = 0;
   }
@@ -259,8 +260,7 @@ IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(
   if (!image_base || !image_size) {
     return IOSTouchCameraAddresses{};
   }
-  const uint8_t* image =
-      memory->TranslateVirtual<const uint8_t*>(image_base);
+  const uint8_t* image = memory->TranslateVirtual<const uint8_t*>(image_base);
   if (!image) {
     return IOSTouchCameraAddresses{};
   }
@@ -288,8 +288,8 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   if (degrees.x == 0.0f && degrees.y == 0.0f) {
     return false;
   }
-  const auto* base_pointer = memory->TranslateVirtual<xe::be<uint32_t>*>(
-      camera.base_pointer_address);
+  const auto* base_pointer =
+      memory->TranslateVirtual<xe::be<uint32_t>*>(camera.base_pointer_address);
   if (!base_pointer) {
     return false;
   }
@@ -302,8 +302,8 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   if (!fovscale_pointer) {
     return false;
   }
-  const IOSTouchPoint scaled = ScaleIOSTouchCameraForFov(
-      degrees, static_cast<float>(*fovscale_pointer));
+  const IOSTouchPoint scaled =
+      ScaleIOSTouchCameraForFov(degrees, static_cast<float>(*fovscale_pointer));
   const uint32_t yaw_address =
       base_address + static_cast<uint32_t>(camera.yaw_offset);
   const uint32_t pitch_address = yaw_address - 4u;

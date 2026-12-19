@@ -223,8 +223,8 @@ TEST_CASE("Direct camera scales for zoom and follows a moved cg_fov") {
                                 shift));
 
   // With no known module hash, the table whose reference is nearest wins.
-  const auto nearest = ResolveIOSTouchCameraAddresses(
-      image.data(), image.size(), image_base, 0);
+  const auto nearest =
+      ResolveIOSTouchCameraAddresses(image.data(), image.size(), image_base, 0);
   REQUIRE(nearest.valid);
   REQUIRE(nearest.cg_fov_address == moved);
 
@@ -232,9 +232,9 @@ TEST_CASE("Direct camera scales for zoom and follows a moved cg_fov") {
   // scan: the reference TU7 table is exact.
   std::vector<uint8_t> exact_image(
       size_t(kCameraBuilds[0].cg_fov_address - image_base) + 0x20, 0);
-  std::memcpy(exact_image.data() +
-                  (kCameraBuilds[0].cg_fov_address - image_base),
-              "cg_fov", sizeof("cg_fov"));
+  std::memcpy(
+      exact_image.data() + (kCameraBuilds[0].cg_fov_address - image_base),
+      "cg_fov", sizeof("cg_fov"));
   const auto exact = ResolveIOSTouchCameraAddresses(
       exact_image.data(), exact_image.size(), image_base, 0);
   REQUIRE(exact.valid);

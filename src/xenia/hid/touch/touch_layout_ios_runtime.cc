@@ -72,8 +72,7 @@ void IOSTouchRuntimeModel::ResetResolvedState() {
   resolved_state_.Store(IOSTouchResolvedState{});
 }
 
-void IOSTouchRuntimeModel::AddCameraLookDegrees(
-    const IOSTouchPoint& degrees) {
+void IOSTouchRuntimeModel::AddCameraLookDegrees(const IOSTouchPoint& degrees) {
   std::lock_guard<std::mutex> lock(camera_look_mutex_);
   camera_look_degrees_.x += degrees.x;
   camera_look_degrees_.y += degrees.y;

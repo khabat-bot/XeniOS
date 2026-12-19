@@ -34,8 +34,7 @@ bool IsCgFovAt(const uint8_t* image, size_t image_size, uint32_t image_base,
   return std::memcmp(image + offset, kCgFovName, kNameLength) == 0;
 }
 
-IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image,
-                                        size_t image_size,
+IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image, size_t image_size,
                                         uint32_t image_base,
                                         uint32_t cg_fov_address,
                                         const IOSTouchCameraBuild& build) {
@@ -46,13 +45,12 @@ IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image,
   if (!IsCgFovAt(image, image_size, image_base, cg_fov_address)) {
     return addresses;
   }
-  const int64_t shift =
-      int64_t(cg_fov_address) - int64_t(build.cg_fov_address);
-  const int64_t base_pointer =
-      int64_t(build.base_pointer_address) + shift;
+  const int64_t shift = int64_t(cg_fov_address) - int64_t(build.cg_fov_address);
+  const int64_t base_pointer = int64_t(build.base_pointer_address) + shift;
   const int64_t fovscale = int64_t(build.fovscale_address) + shift;
-  if (base_pointer <= 0 || base_pointer > std::numeric_limits<uint32_t>::max() ||
-      fovscale <= 0 || fovscale > std::numeric_limits<uint32_t>::max()) {
+  if (base_pointer <= 0 ||
+      base_pointer > std::numeric_limits<uint32_t>::max() || fovscale <= 0 ||
+      fovscale > std::numeric_limits<uint32_t>::max()) {
     return addresses;
   }
   addresses.valid = true;
@@ -118,9 +116,10 @@ IOSTouchCameraAddresses ResolveIOSTouchCameraBuild(
   return ResolveForBuild(image, image_size, image_base, cg_fov_address, build);
 }
 
-IOSTouchCameraAddresses ResolveIOSTouchCameraAddresses(
-    const uint8_t* image, size_t image_size, uint32_t image_base,
-    uint64_t module_hash) {
+IOSTouchCameraAddresses ResolveIOSTouchCameraAddresses(const uint8_t* image,
+                                                       size_t image_size,
+                                                       uint32_t image_base,
+                                                       uint64_t module_hash) {
   if (!image) {
     return IOSTouchCameraAddresses{};
   }
@@ -164,8 +163,7 @@ IOSTouchCameraAddresses ResolveIOSTouchCameraAddresses(
                          *nearest);
 }
 
-IOSTouchPoint ScaleIOSTouchCameraForFov(IOSTouchPoint degrees,
-                                         float fovscale) {
+IOSTouchPoint ScaleIOSTouchCameraForFov(IOSTouchPoint degrees, float fovscale) {
   if (!(fovscale > 0.0f) || fovscale > 1.0f) {
     fovscale = 1.0f;
   }

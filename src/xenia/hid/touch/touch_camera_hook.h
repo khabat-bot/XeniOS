@@ -38,14 +38,21 @@ struct IOSTouchCameraBuild {
 // Call of Duty: World at War, retail single-player and multiplayer. The
 // reference addresses are the TU7 ones from Xenia Canary Mousehook. The module
 // hashes are the TU7 and TU0 ones from the game-patches database: they choose
-// the single-player or multiplayer camera table when the title version is known.
+// the single-player or multiplayer camera table when the title version is
+// known.
 inline constexpr uint32_t kCallOfDutyWaWTitleId = 0x4156081Cu;
 inline constexpr std::array<IOSTouchCameraBuild, 2> kCameraBuilds = {{
-    {"Call of Duty: World at War (single-player)", 0x82055874u, 0x849355D4u,
-     0xEAEC, 0x824DE870u,
+    {"Call of Duty: World at War (single-player)",
+     0x82055874u,
+     0x849355D4u,
+     0xEAEC,
+     0x824DE870u,
      {0xA9B2C3C903AF90EEULL, 0x0BDCF02C29127A3DULL}},
-    {"Call of Duty: World at War (multiplayer)", 0x82012704u, 0x824AEBF0u,
-     0x9D64, 0x85914734u,
+    {"Call of Duty: World at War (multiplayer)",
+     0x82012704u,
+     0x824AEBF0u,
+     0x9D64,
+     0x85914734u,
      {0x56E69D05A9F15D2BULL, 0xD6558E4102CC32D6ULL}},
 }};
 
@@ -78,9 +85,10 @@ IOSTouchCameraAddresses ResolveIOSTouchCameraBuild(
 // Resolves the addresses for the running image. A known module hash selects
 // the single-player or multiplayer table first; without one, the table whose
 // cg_fov reference lies nearest the image's cg_fov name is used.
-IOSTouchCameraAddresses ResolveIOSTouchCameraAddresses(
-    const uint8_t* image, size_t image_size, uint32_t image_base,
-    uint64_t module_hash);
+IOSTouchCameraAddresses ResolveIOSTouchCameraAddresses(const uint8_t* image,
+                                                       size_t image_size,
+                                                       uint32_t image_base,
+                                                       uint64_t module_hash);
 
 // Scales camera degrees for the game's current cg_fovscale. When zoomed
 // (fovscale < 1), the turn speed is reduced by the same FOV factor so the
