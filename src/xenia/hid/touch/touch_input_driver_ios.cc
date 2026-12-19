@@ -361,6 +361,48 @@ void LogCallOfDutyCameraTarget(Memory* memory,
       camera.fovscale_address);
 }
 
+// Writes the camera's view axis (the forward, left and up rows the game
+// builds from its view angles) so the rendered camera turns with the direct
+// camera even while the game's own look code sits idle: with the swipe look
+// stick held at rest the game only updates its angles, not this matrix.
+// The layout was read off the game: at yaw only, the rows are
+// (cos, sin, 0), (-sin, cos, 0), (0, 0, 1).
+void WriteCallOfDutyCameraAxis(Memory* memory,
+                               const IOSTouchCameraAddresses& camera,
+                               float pitch_degrees, float yaw_degrees) {
+  if (!memory || camera.viewangles_address == 0) {
+    return;
+  }
+  const uint32_t axis_address = camera.viewangles_address + 8u;
+  if (!memory->LookupHeap(axis_address) ||
+      !memory->LookupHeap(axis_address + 32u)) {
+    return;
+  }
+  auto* axis = memory->TranslateVirtual<xe::be<float>*>(axis_address);
+  if (!axis) {
+    return;
+  }
+  constexpr float kDegreesToRadians = 0.017453292519943295f;
+  const float yaw = yaw_degrees * kDegreesToRadians;
+  const float pitch = pitch_degrees * kDegreesToRadians;
+  const float cy = std::cos(yaw);
+  const float sy = std::sin(yaw);
+  const float cp = std::cos(pitch);
+  const float sp = std::sin(pitch);
+  // Forward.
+  axis[0] = cp * cy;
+  axis[1] = cp * sy;
+  axis[2] = -sp;
+  // Left: the game keeps this row the other way round from Quake's right.
+  axis[3] = -sy;
+  axis[4] = cy;
+  axis[5] = 0.0f;
+  // Up.
+  axis[6] = sp * cy;
+  axis[7] = sp * sy;
+  axis[8] = cp;
+}
+
 // Writes the touch rotation straight into the game's camera yaw and pitch,
 // the way Xenia Canary Mousehook does for Call of Duty: into the live view
 // angles in the image for builds that list them, or into Mousehook's camera
@@ -409,8 +451,11 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   }
   // A rightward finger swipe turns right (yaw decreases in the camera's
   // coordinate system); a downward swipe looks down.
-  *yaw = yaw_value - scaled.x;
-  *pitch = pitch_value + scaled.y;
+  const float new_yaw = yaw_value - scaled.x;
+  const float new_pitch = pitch_value + scaled.y;
+  *yaw = new_yaw;
+  *pitch = new_pitch;
+  WriteCallOfDutyCameraAxis(memory, camera, new_pitch, new_yaw);
   return true;
 }
 
