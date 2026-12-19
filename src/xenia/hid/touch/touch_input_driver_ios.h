@@ -51,6 +51,31 @@ namespace touch {
 //     would be a use-after-free; in the current architecture it cannot happen
 //     because the emulator (which owns the driver) is torn down before the
 //     UIKit hierarchy.
+
+// Diagnostic probe for the direct camera. On a poll where the swipe look
+// stick turns the camera, it snapshots the camera structure and the game's
+// writable data pages, and on the next poll logs the floats that the game
+// changed. That shows which memory the live camera angles actually sit in.
+// Temporary: remove once the camera offset is confirmed.
+struct IOSTouchCameraProbe {
+  struct Page {
+    uint32_t address = 0;
+    std::vector<uint8_t> bytes;
+  };
+  std::vector<Page> pages;
+  bool has_snapshot = false;
+  int scans = 0;
+  int compares = 0;
+  int writes_logged = 0;
+  int readbacks_logged = 0;
+  int stick_logs = 0;
+  int16_t stick_rx = 0;
+  int16_t stick_ry = 0;
+  uint32_t base = 0;
+  uint32_t image_base = 0;
+  bool pending_readback = false;
+};
+
 class TouchInputDriver final : public InputDriver {
  public:
   explicit TouchInputDriver(xe::ui::Window* window, size_t window_z_order);
@@ -81,6 +106,7 @@ class TouchInputDriver final : public InputDriver {
   // Last direct camera write result: -1 unknown, 0 not written, 1 written.
   int camera_hook_last_write_ = -1;
   bool camera_hook_logged_target_ = false;
+  IOSTouchCameraProbe camera_probe_;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;
   uint64_t last_keystroke_field_ = 0;
