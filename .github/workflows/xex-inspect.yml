@@ -1,0 +1,14 @@
+name: XEX inspect
+
+on:
+  push:
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Inspect
+        run: |
+          pip install pycryptodome
+          python3 tools/xex-inspect/inspect.py tools/xex-inspect/default.xex
