@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "xenia/hid/input_driver.h"
+#include "xenia/hid/touch/touch_camera_hook.h"
 
 namespace xe {
 namespace hid {
@@ -76,6 +77,12 @@ class TouchInputDriver final : public InputDriver {
   // swipe-look travel into per-frame stick output.
   std::chrono::steady_clock::time_point last_look_poll_time_{};
   bool has_look_poll_time_ = false;
+  // The direct camera table for the executable currently running is resolved
+  // once; a new title (or the other executable of the same title ID, such as
+  // single-player to multiplayer) is a new module pointer.
+  const void* camera_hook_module_ = nullptr;
+  bool camera_hook_resolved_ = false;
+  IOSTouchCameraAddresses camera_hook_addresses_;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;
   uint64_t last_keystroke_field_ = 0;

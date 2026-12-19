@@ -17,9 +17,12 @@
 #include <utility>
 
 #include "xenia/base/logging.h"
+#include "xenia/cpu/xex_module.h"
 #include "xenia/hid/touch/touch_camera_hook.h"
 #include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/memory.h"
 #include "xenia/ui/ios/app/windowed_app_context_ios.h"
@@ -220,23 +223,60 @@ void ApplyControlCapabilities(const IOSTouchControlDefinition& control,
   }
 }
 
-const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(Memory* memory,
-                                                     uint32_t title_id) {
-  if (!memory || title_id != kCallOfDutyWaWTitleId) {
-    return nullptr;
+IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(
+    Memory* memory, kernel::KernelState* ks, uint64_t* out_module_hash) {
+  if (out_module_hash) {
+    *out_module_hash = 0;
   }
+  if (!memory || !ks) {
+    return IOSTouchCameraAddresses{};
+  }
+  auto module = ks->GetExecutableModule();
+  if (!module || module->module_format() != kernel::UserModule::kModuleFormatXex) {
+    return IOSTouchCameraAddresses{};
+  }
+  const uint64_t module_hash = module->hash().value_or(0);
+  if (out_module_hash) {
+    *out_module_hash = module_hash;
+  }
+  const uint32_t title_id = ks->title_id();
+  bool known_hash = false;
   for (const auto& build : kCameraBuilds) {
-    if (build.title_id != title_id) {
-      continue;
-    }
-    const auto* signature =
-        memory->TranslateVirtual<xe::be<uint32_t>*>(build.cg_fov_address);
-    if (signature &&
-        static_cast<uint32_t>(*signature) == kCameraCgFovValue) {
-      return &build;
+    if (std::find(build.module_hashes.begin(), build.module_hashes.end(),
+                  module_hash) != build.module_hashes.end()) {
+      known_hash = true;
+      break;
     }
   }
-  return nullptr;
+  if (title_id != kCallOfDutyWaWTitleId && !known_hash) {
+    return IOSTouchCameraAddresses{};
+  }
+  auto* xex = module->xex_module();
+  if (!xex) {
+    return IOSTouchCameraAddresses{};
+  }
+  const uint32_t image_base = xex->base_address();
+  const uint32_t image_size = xex->image_size();
+  if (!image_base || !image_size) {
+    return IOSTouchCameraAddresses{};
+  }
+  const uint8_t* image =
+      memory->TranslateVirtual<const uint8_t*>(image_base);
+  if (!image) {
+    return IOSTouchCameraAddresses{};
+  }
+  IOSTouchCameraAddresses resolved = ResolveIOSTouchCameraAddresses(
+      image, image_size, image_base, module_hash);
+  if (!resolved.valid) {
+    return resolved;
+  }
+  // The camera and fovscale globals must still be mapped after following the
+  // cg_fov name; a different title update can move them out of the image.
+  if (!memory->LookupHeap(resolved.base_pointer_address) ||
+      !memory->LookupHeap(resolved.fovscale_address)) {
+    return IOSTouchCameraAddresses{};
+  }
+  return resolved;
 }
 
 // Writes the touch rotation straight into the game's camera yaw and pitch,
@@ -244,13 +284,13 @@ const IOSTouchCameraBuild* FindCallOfDutyCameraBuild(Memory* memory,
 // the game is in a menu (the camera base pointer is null), so the pending
 // rotation is dropped instead of being applied later.
 bool ApplyCallOfDutyCameraDelta(Memory* memory,
-                                const IOSTouchCameraBuild& build,
+                                const IOSTouchCameraAddresses& camera,
                                 const IOSTouchPoint& degrees) {
   if (degrees.x == 0.0f && degrees.y == 0.0f) {
     return false;
   }
-  const auto* base_pointer =
-      memory->TranslateVirtual<xe::be<uint32_t>*>(build.base_pointer_address);
+  const auto* base_pointer = memory->TranslateVirtual<xe::be<uint32_t>*>(
+      camera.base_pointer_address);
   if (!base_pointer) {
     return false;
   }
@@ -259,15 +299,18 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
     return false;
   }
   const auto* fovscale_pointer =
-      memory->TranslateVirtual<xe::be<float>*>(build.fovscale_address);
+      memory->TranslateVirtual<xe::be<float>*>(camera.fovscale_address);
   if (!fovscale_pointer) {
     return false;
   }
   const IOSTouchPoint scaled = ScaleIOSTouchCameraForFov(
       degrees, static_cast<float>(*fovscale_pointer));
   const uint32_t yaw_address =
-      base_address + static_cast<uint32_t>(build.yaw_offset);
+      base_address + static_cast<uint32_t>(camera.yaw_offset);
   const uint32_t pitch_address = yaw_address - 4u;
+  if (!memory->LookupHeap(yaw_address) || !memory->LookupHeap(pitch_address)) {
+    return false;
+  }
   auto* yaw = memory->TranslateVirtual<xe::be<float>*>(yaw_address);
   auto* pitch = memory->TranslateVirtual<xe::be<float>*>(pitch_address);
   if (!yaw || !pitch) {
@@ -275,11 +318,30 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   }
   const float yaw_value = static_cast<float>(*yaw);
   const float pitch_value = static_cast<float>(*pitch);
+  if (!std::isfinite(yaw_value) || !std::isfinite(pitch_value)) {
+    return false;
+  }
   // A rightward finger swipe turns right (yaw decreases in the camera's
   // coordinate system); a downward swipe looks down.
   *yaw = yaw_value - scaled.x;
   *pitch = pitch_value + scaled.y;
   return true;
+}
+
+void LogCameraHookResolution(uint32_t title_id, uint64_t module_hash,
+                             const IOSTouchCameraAddresses& camera) {
+  if (!camera.valid || !camera.build) {
+    XELOGI(
+        "iOS touch camera: title {:08X}, module {:016X}: no direct camera "
+        "hook; swipe look stays",
+        title_id, module_hash);
+    return;
+  }
+  XELOGI(
+      "iOS touch camera: title {:08X}, module {:016X}: {} "
+      "(cg_fov {:08X}, base {:08X}, fovscale {:08X}, shift {:X})",
+      title_id, module_hash, camera.build->name, camera.cg_fov_address,
+      camera.base_pointer_address, camera.fovscale_address, camera.shift);
 }
 
 }  // namespace
@@ -377,22 +439,38 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   // Direct camera: for a supported title, apply the finger travel accumulated
   // since the last poll straight to the game's camera. This is what gives
   // native touch aim: the camera moves by the same angle per finger point,
-  // with no stick deadzone, response curve or release tail. The title's cg_fov
-  // signature picks the exact build so a different title update is untouched.
+  // with no stick deadzone, response curve or release tail.
   const IOSTouchPoint camera_degrees =
       runtime_model_->ConsumeCameraLookDegrees();
   const auto* ks = kernel::kernel_state();
-  const IOSTouchCameraBuild* camera_build =
-      ks ? FindCallOfDutyCameraBuild(ks->memory(), ks->title_id()) : nullptr;
-  runtime_model_->SetDirectCameraActive(camera_build != nullptr);
-  if (camera_build) {
+  if (ks) {
+    auto module = ks->GetExecutableModule();
+    const void* module_pointer = module.get();
+    if (!camera_hook_resolved_ || camera_hook_module_ != module_pointer) {
+      camera_hook_resolved_ = true;
+      camera_hook_module_ = module_pointer;
+      uint64_t module_hash = 0;
+      camera_hook_addresses_ =
+          ResolveCallOfDutyCameraHook(ks->memory(), ks, &module_hash);
+      LogCameraHookResolution(ks->title_id(), module_hash,
+                              camera_hook_addresses_);
+    }
+  } else {
+    camera_hook_addresses_ = IOSTouchCameraAddresses{};
+  }
+  runtime_model_->SetDirectCameraActive(camera_hook_addresses_.valid);
+  bool camera_applied = false;
+  if (camera_hook_addresses_.valid && ks) {
+    camera_applied = ApplyCallOfDutyCameraDelta(
+        ks->memory(), camera_hook_addresses_, camera_degrees);
     // Suppress only the swipe-look stick, so touch does not turn the camera
     // twice. A Look Stick (a MoveStick driving the right thumb) still works.
-    if (state.swipe_look_stick) {
+    // If the camera pointer is not there (a menu, or a wrong guess at a moved
+    // data section), the swipe look below still drives the camera.
+    if (camera_applied && state.swipe_look_stick) {
       out_state->gamepad.thumb_rx = 0;
       out_state->gamepad.thumb_ry = 0;
     }
-    ApplyCallOfDutyCameraDelta(ks->memory(), *camera_build, camera_degrees);
   }
 
   // Swipe look: deliver the finger travel accumulated since the previous poll
@@ -407,17 +485,19 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   last_look_poll_time_ = now;
   has_look_poll_time_ = true;
   const IOSTouchPoint look = runtime_model_->ConsumeLookTravel(look_dt);
-  const int16_t look_rx = TouchAxisFromUnit(look.x);
-  const int16_t look_ry = TouchAxisFromUnit(look.y);
-  // Keep a larger per-capture output (e.g. a MoveStick configured to drive the
-  // right stick from its position) instead of stomping on it.
-  if (std::abs(static_cast<int>(look_rx)) >
-      std::abs(static_cast<int>(out_state->gamepad.thumb_rx))) {
-    out_state->gamepad.thumb_rx = look_rx;
-  }
-  if (std::abs(static_cast<int>(look_ry)) >
-      std::abs(static_cast<int>(out_state->gamepad.thumb_ry))) {
-    out_state->gamepad.thumb_ry = look_ry;
+  if (!camera_applied) {
+    const int16_t look_rx = TouchAxisFromUnit(look.x);
+    const int16_t look_ry = TouchAxisFromUnit(look.y);
+    // Keep a larger per-capture output (e.g. a MoveStick configured to drive
+    // the right stick from its position) instead of stomping on it.
+    if (std::abs(static_cast<int>(look_rx)) >
+        std::abs(static_cast<int>(out_state->gamepad.thumb_rx))) {
+      out_state->gamepad.thumb_rx = look_rx;
+    }
+    if (std::abs(static_cast<int>(look_ry)) >
+        std::abs(static_cast<int>(out_state->gamepad.thumb_ry))) {
+      out_state->gamepad.thumb_ry = look_ry;
+    }
   }
   return X_ERROR_SUCCESS;
 }

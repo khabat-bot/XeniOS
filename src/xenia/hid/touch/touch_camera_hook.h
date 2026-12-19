@@ -11,6 +11,7 @@
 #define XENIA_HID_TOUCH_CAMERA_HOOK_H_
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 #include "xenia/hid/touch/touch_layout_ios.h"
@@ -19,30 +20,67 @@ namespace xe {
 namespace hid {
 namespace touch {
 
-// A game whose camera angle can be written directly. The fields are guest
-// addresses and offsets for one title update; the title is matched only after
-// the cg_fov signature at |cg_fov_address| matches |kCameraCgFovValue|.
+// A game whose camera angle can be written directly. The addresses are for a
+// reference build of the title: the image is scanned for the game's cg_fov
+// name, and the difference between where it is and the reference address is
+// applied to the camera addresses. This keeps the hook working when a title
+// update moves the game's data section, without changing the layout assumed by
+// the camera structure.
 struct IOSTouchCameraBuild {
-  uint32_t title_id;
+  const char* name;
   uint32_t cg_fov_address;
   uint32_t base_pointer_address;
   int32_t yaw_offset;
   uint32_t fovscale_address;
+  std::array<uint64_t, 2> module_hashes;
 };
 
-// ASCII "cg_f", the first four bytes of the game's cg_fov cvar.
-inline constexpr uint32_t kCameraCgFovValue = 0x63675F66u;
-
-// Call of Duty: World at War retail title, Title Update 7. The camera stores
-// yaw at base + yaw_offset and pitch four bytes before it. The addresses are
-// the same ones Xenia Canary Mousehook uses for its CallOfDuty hook.
+// Call of Duty: World at War, retail single-player and multiplayer. The
+// reference addresses are the TU7 ones from Xenia Canary Mousehook. The module
+// hashes are the TU7 and TU0 ones from the game-patches database: they choose
+// the single-player or multiplayer camera table when the title version is known.
 inline constexpr uint32_t kCallOfDutyWaWTitleId = 0x4156081Cu;
 inline constexpr std::array<IOSTouchCameraBuild, 2> kCameraBuilds = {{
-    {kCallOfDutyWaWTitleId, 0x82055874u, 0x849355D4u, 0xEAEC,
-     0x824DE870u},  // Singleplayer
-    {kCallOfDutyWaWTitleId, 0x82012704u, 0x824AEBF0u, 0x9D64,
-     0x85914734u},  // Multiplayer
+    {"Call of Duty: World at War (single-player)", 0x82055874u, 0x849355D4u,
+     0xEAEC, 0x824DE870u,
+     {0xA9B2C3C903AF90EEULL, 0x0BDCF02C29127A3DULL}},
+    {"Call of Duty: World at War (multiplayer)", 0x82012704u, 0x824AEBF0u,
+     0x9D64, 0x85914734u,
+     {0x56E69D05A9F15D2BULL, 0xD6558E4102CC32D6ULL}},
 }};
+
+// The camera addresses for the running title, after following the cg_fov
+// name in its image if the data moved.
+struct IOSTouchCameraAddresses {
+  bool valid = false;
+  uint32_t cg_fov_address = 0;
+  uint32_t base_pointer_address = 0;
+  int32_t yaw_offset = 0;
+  uint32_t fovscale_address = 0;
+  int64_t shift = 0;
+  const IOSTouchCameraBuild* build = nullptr;
+};
+
+// Finds "cg_fov" in an image and gives the address nearest the reference.
+// Returns false when the name is not in the image.
+bool FindIOSTouchCameraCgFov(const uint8_t* image, size_t image_size,
+                             uint32_t image_base, uint32_t reference_address,
+                             uint32_t* out_address);
+
+// Resolves the camera addresses for one reference build. When the reference
+// cg_fov itself is in the image the shift is zero and no scan is needed;
+// otherwise the cg_fov nearest the reference address moves every address by
+// the same amount.
+IOSTouchCameraAddresses ResolveIOSTouchCameraBuild(
+    const uint8_t* image, size_t image_size, uint32_t image_base,
+    uint64_t module_hash, const IOSTouchCameraBuild& build);
+
+// Resolves the addresses for the running image. A known module hash selects
+// the single-player or multiplayer table first; without one, the table whose
+// cg_fov reference lies nearest the image's cg_fov name is used.
+IOSTouchCameraAddresses ResolveIOSTouchCameraAddresses(
+    const uint8_t* image, size_t image_size, uint32_t image_base,
+    uint64_t module_hash);
 
 // Scales camera degrees for the game's current cg_fovscale. When zoomed
 // (fovscale < 1), the turn speed is reduced by the same FOV factor so the

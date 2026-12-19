@@ -4542,7 +4542,7 @@ std::string UniqueTouchControlIdentifier(const xe::hid::touch::IOSTouchLayoutMod
     const auto secondary =
         ResolveTouchInteractionBehaviorState(control.secondary_behavior, capture, current_time);
     const auto* tuning = LookTuningForCapture(control, secondary);
-    if (!tuning || runtime_model_->DirectCameraActive()) {
+    if (!tuning) {
       continue;
     }
     const auto stick = capture.swipe_look.StickAt(
