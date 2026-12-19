@@ -123,6 +123,8 @@ void UpdateSwipeLook(
   const float look_strength = TouchLookHoldSeconds() / kDefaultSwipeLookStrength;
   const float points_per_full_scale = TouchLookPointsPerFullScale();
   const float vertical_scale = TouchLookVerticalScale();
+  const bool direct_camera =
+      runtime_model && runtime_model->DirectCameraActive();
   auto add_sample = [&](UITouch* sample) {
     const CFTimeInterval time = sample.timestamp;
     if (time <= previous_time) {
@@ -135,6 +137,15 @@ void UpdateSwipeLook(
     capture.swipe_look.AddSample(delta, time, time - previous_time,
                                  tuning.smoothing);
     if (runtime_model) {
+      if (direct_camera) {
+        // Direct camera: feed the raw finger travel to the title hook. Do not
+        // run it through the stick rate model, so nothing is held or replayed
+        // after the finger stops.
+        runtime_model->AddCameraLookDegrees(
+            xe::hid::touch::TouchDirectCameraDegreesForDelta(
+                delta, look_strength, points_per_full_scale, vertical_scale,
+                tuning));
+      }
       // Hand the travel to the HID driver, which turns it into right-stick
       // output over the next frames. The turn amount follows finger distance,
       // so a fast flick turns at least as far as a slow drag of the same

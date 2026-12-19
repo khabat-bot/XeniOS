@@ -11,6 +11,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/hid/input.h"
@@ -202,7 +204,7 @@ TEST_CASE("Direct camera maps finger travel to camera degrees") {
   REQUIRE(inverted.y == Approx(4.5f));
 }
 
-TEST_CASE("Direct camera scales for zoom and identifies builds") {
+TEST_CASE("Direct camera scales for zoom and follows a moved cg_fov") {
   const auto unzoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.0f);
   REQUIRE(unzoomed.x == Approx(3.0f));
   REQUIRE(unzoomed.y == Approx(1.0f));
@@ -217,9 +219,58 @@ TEST_CASE("Direct camera scales for zoom and identifies builds") {
   REQUIRE(above_one.x == Approx(3.0f));
 
   REQUIRE(kCameraBuilds.size() == 2);
-  REQUIRE(kCameraBuilds[0].title_id == kCallOfDutyWaWTitleId);
-  REQUIRE(kCameraBuilds[1].title_id == kCallOfDutyWaWTitleId);
   REQUIRE(kCameraBuilds[0].yaw_offset != kCameraBuilds[1].yaw_offset);
+
+  // A title update can move the data section: the cg_fov name is found in the
+  // image and every camera address moves with it. The TU0 single-player hash
+  // picks the single-player table even though the name is far from the TU7
+  // reference.
+  const uint32_t image_base = 0x82000000;
+  std::vector<uint8_t> image(0x2000, 0);
+  const size_t cg_fov_offset = 0x1800;
+  std::memcpy(image.data() + cg_fov_offset, "cg_fov", sizeof("cg_fov"));
+  const uint32_t moved = image_base + uint32_t(cg_fov_offset);
+  const auto shifted = ResolveIOSTouchCameraAddresses(
+      image.data(), image.size(), image_base, 0x0BDCF02C29127A3DULL);
+  REQUIRE(shifted.valid);
+  REQUIRE(shifted.build == &kCameraBuilds[0]);
+  REQUIRE(shifted.cg_fov_address == moved);
+  const int64_t shift =
+      int64_t(moved) - int64_t(kCameraBuilds[0].cg_fov_address);
+  REQUIRE(shifted.shift == shift);
+  REQUIRE(shifted.base_pointer_address ==
+          static_cast<uint32_t>(int64_t(kCameraBuilds[0].base_pointer_address) +
+                                shift));
+  REQUIRE(shifted.fovscale_address ==
+          static_cast<uint32_t>(int64_t(kCameraBuilds[0].fovscale_address) +
+                                shift));
+
+  // With no known module hash, the table whose reference is nearest wins.
+  const auto nearest = ResolveIOSTouchCameraAddresses(
+      image.data(), image.size(), image_base, 0);
+  REQUIRE(nearest.valid);
+  REQUIRE(nearest.cg_fov_address == moved);
+
+  // A title update that leaves the name at its reference address needs no
+  // scan: the reference TU7 table is exact.
+  std::vector<uint8_t> exact_image(
+      size_t(kCameraBuilds[0].cg_fov_address - image_base) + 0x20, 0);
+  std::memcpy(exact_image.data() +
+                  (kCameraBuilds[0].cg_fov_address - image_base),
+              "cg_fov", sizeof("cg_fov"));
+  const auto exact = ResolveIOSTouchCameraAddresses(
+      exact_image.data(), exact_image.size(), image_base, 0);
+  REQUIRE(exact.valid);
+  REQUIRE(exact.build == &kCameraBuilds[0]);
+  REQUIRE(exact.shift == 0);
+  REQUIRE(exact.base_pointer_address == kCameraBuilds[0].base_pointer_address);
+  REQUIRE(exact.fovscale_address == kCameraBuilds[0].fovscale_address);
+
+  // No cg_fov in the image: no direct camera.
+  std::vector<uint8_t> empty_image(0x2000, 0);
+  REQUIRE_FALSE(ResolveIOSTouchCameraAddresses(
+                    empty_image.data(), empty_image.size(), image_base, 0)
+                    .valid);
 }
 
 TEST_CASE("Direct camera degree accumulator consumes and clamps") {
