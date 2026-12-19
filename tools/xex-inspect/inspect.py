@@ -62,6 +62,64 @@ for name in (b"cg_fov\x00", b"cg_fovscale\x00", b"cg_fov", b"cg_fovscale"):
         start = i + 1
     print(name.decode(errors="replace"), "at", found[:12])
 
+for needle in (b"fovscale", b"fovScale", b"cg_fov"):
+    i = image.find(needle)
+    print("first", needle, "at", f"{base + i:08X}" if i >= 0 else "none")
+
+for needle in (b"cg_fov",):
+    start = 0
+    while True:
+        i = image.find(needle, start)
+        if i < 0:
+            break
+        s = i
+        while s > 0 and 32 <= image[s - 1] < 127:
+            s -= 1
+        e = i + len(needle)
+        while e < len(image) and 32 <= image[e] < 127:
+            e += 1
+        print(f"  string near {base + i:08X}: {image[s:e][:80]!r}")
+        start = i + 1
+
+# XEX page descriptors grouped into ranges.
+sec = data[security_offset:security_offset + 0x184]
+desc_count = struct.unpack_from(">I", sec, 0x180)[0]
+print("page descriptors", desc_count)
+pages = []
+p = security_offset + 0x184
+for i in range(desc_count):
+    value = struct.unpack_from(">I", data, p)[0]
+    info = value & 0xF
+    count = value >> 4
+    pages.append((info, count))
+    p += 4 + 0x14
+addr = base
+last = None
+for info, count in pages:
+    if info != last:
+        if last is not None:
+            print(f"  type={last} {start:08X}-{addr:08X} pages={acc}")
+        start = addr
+        acc = 0
+        last = info
+    addr += count * 0x10000
+    acc += count
+if last is not None:
+    print(f"  type={last} {start:08X}-{addr:08X} pages={acc}")
+
+# PE sections from the image.
+pe_off = struct.unpack_from("<I", image, 0x3C)[0]
+if image[pe_off:pe_off + 4] == b"PE\x00\x00":
+    machine, nsec, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", image, pe_off + 4)
+    sec_off = pe_off + 24 + opt_size
+    print("PE sections", nsec, "machine", hex(machine))
+    for i in range(nsec):
+        name = image[sec_off + i * 40:sec_off + i * 40 + 8].rstrip(b"\x00")
+        vsize, vaddr, rsize, rptr = struct.unpack_from("<IIII", image, sec_off + i * 40 + 8)
+        flags = struct.unpack_from("<I", image, sec_off + i * 40 + 36)[0]
+        print(f"  {name.decode(errors='replace')} va={base + vaddr:08X} vsize={vsize:X} rsize={rsize:X} flags={flags:08X}")
+
+
 # References (big-endian 32-bit) to the first cg_fov string.
 cg = image.find(b"cg_fov\x00")
 if cg >= 0:
