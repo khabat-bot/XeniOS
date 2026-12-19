@@ -21,10 +21,12 @@ namespace touch {
 
 namespace {
 
-// Ceiling on undelivered swipe-look travel (stick-seconds). A large backlog
-// keeps the camera turning after the finger moves, so hold only a few frames
-// of travel. Fast motion then turns at full stick without a long tail.
-constexpr float kMaxLookTravelSeconds = 0.05f;
+// Ceiling on undelivered swipe-look travel (stick-seconds). This only stops
+// a stalled poll from snapping the camera. It must stay at or above the
+// resolver's own cap (0.25 s): a lower cap clipped fast swipes, so a quick
+// move turned for a few frames and stopped. The overlay clears the queue
+// when the look finger lifts, so the unspent travel does not tail out.
+constexpr float kMaxLookTravelSeconds = 0.25f;
 // Ceiling on undelivered direct-camera rotation, so a stalled poll cannot spin
 // the camera on the next frame.
 constexpr float kMaxCameraLookDegrees = 180.0f;

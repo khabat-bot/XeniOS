@@ -305,12 +305,13 @@ IOSTouchPoint TouchSwipeLookTravelForDelta(
 namespace {
 
 // Most games, WaW included, ignore a right stick below the start of their own
-// deadzone (about 0.2). Raw travel below that made slow drags turn nothing,
-// and boosting the travel scale to compensate made every small move spin. So
-// lift the stick output just above the game deadzone and let the travel scale
-// (finger speed) set how far past it the stick goes. Travel below kMin is
-// kept for a later frame instead of dropped.
-constexpr float kSwipeLookGameDeadzone = 0.20f;
+// deadzone (about 0.2 to 0.3). Sending the raw travel rate made slow drags
+// fall under that deadzone and turn nothing, then jump to a fast spin as
+// soon as the finger moved faster. So while the finger moves at all, hold the
+// stick at a base clearly past that deadzone (0.35) and let the travel rate
+// (finger speed) raise it smoothly to full stick. Travel below kMin is kept
+// for a later frame instead of dropped.
+constexpr float kSwipeLookMinStick = 0.35f;
 constexpr float kMinTouchLookEffectiveStick = 0.02f;
 // Ceiling on undelivered travel, so a stalled poll cannot snap the camera.
 constexpr float kMaxTouchLookTravelSeconds = 0.25f;
@@ -350,8 +351,8 @@ IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds) {
   if (std::hypot(travel->x, travel->y) <= 1e-6f) {
     *travel = IOSTouchPoint{};
   }
-  const float stick = kSwipeLookGameDeadzone +
-                      (1.0f - kSwipeLookGameDeadzone) * effective_stick;
+  const float stick =
+      kSwipeLookMinStick + (1.0f - kSwipeLookMinStick) * effective_stick;
   return IOSTouchPoint{direction_x * stick, direction_y * stick};
 }
 
