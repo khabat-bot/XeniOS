@@ -518,10 +518,9 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       const int write_state = camera_applied ? 1 : 0;
       if (camera_hook_last_write_ != write_state) {
         camera_hook_last_write_ = write_state;
-        XELOGI(
-            "iOS touch camera: {} touch camera delta ({}, {}), target {}",
-            camera_applied ? "wrote" : "could not write", camera_degrees.x,
-            camera_degrees.y, camera_target_ready ? "ready" : "missing");
+        XELOGI("iOS touch camera: {} touch camera delta ({}, {}), target {}",
+               camera_applied ? "wrote" : "could not write", camera_degrees.x,
+               camera_degrees.y, camera_target_ready ? "ready" : "missing");
       }
     }
     // Suppress only the swipe-look stick, so touch does not turn the camera
