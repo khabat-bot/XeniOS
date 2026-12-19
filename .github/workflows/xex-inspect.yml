@@ -11,4 +11,4 @@ jobs:
       - name: Inspect
         run: |
           pip install pycryptodome
-          python3 tools/xex-inspect/inspect.py tools/xex-inspect/default.xex 0x822754A8
+          python3 tools/xex-inspect/inspect.py tools/xex-inspect/default.xex

@@ -94,6 +94,31 @@ if focus:
     dump(focus - 0x40, 160)
     sys.exit(0)
 
+# Find field accesses at the Mousehook view-angle offsets (0xEAEC, 0xEAE8).
+# PPC displacements are signed 16-bit, so they appear as -0x1514 and -0x1518.
+load_store_ops = {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
+                  48, 49, 50, 51, 52, 53, 54, 55}
+wanted_imms = {0xEAEC, 0xEAE8, 0xEAF0, 0xEAE4}
+matches = []
+for off in range(0, len(image) - 4, 4):
+    w = struct.unpack_from(">I", image, off)[0]
+    op = w >> 26
+    imm = w & 0xFFFF
+    if imm in wanted_imms and (op in load_store_ops or op in (14, 15)):
+        matches.append(base + off)
+print(f"field offset matches: {len(matches)}")
+clusters = []
+for va in matches:
+    if any(abs(va - c) < 0x100 for c in clusters):
+        continue
+    clusters.append(va)
+print("clusters:", " ".join(f"{c:08X}" for c in clusters[:60]))
+for va in clusters[:24]:
+    print(f"--- around {va:08X} ---")
+    dump(va - 0x40, 48)
+
+sys.exit(0)
+
 for needle in (b"cg_fov\x00", b"cg_fovScale\x00", b"cg_fovMin\x00"):
     i = image.find(needle)
     print(needle[:-1].decode(), "at", f"{base + i:08X}" if i >= 0 else "none")
