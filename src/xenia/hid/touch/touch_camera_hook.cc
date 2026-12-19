@@ -19,19 +19,43 @@ namespace touch {
 
 namespace {
 
-constexpr char kCgFovName[] = "cg_fov";
+// The game's cg_fov cvar names, in scan priority order. Mousehook's
+// reference cg_fov address points at cg_fovMin in the retail TU7 image
+// (Mousehook only checks the first four bytes, "cg_f", which cg_fovMin matches
+// too), so the scan looks for cg_fovMin first and falls back to the other
+// names only if a build lacks it. Matching the whole name keeps the scan from
+// anchoring on unrelated text.
+struct CgFovName {
+  const char* text;
+  size_t length;  // including the NUL
+};
 
-bool IsCgFovAt(const uint8_t* image, size_t image_size, uint32_t image_base,
-               uint32_t address) {
+constexpr std::array<CgFovName, 3> kCgFovNames = {{
+    {"cg_fovMin", sizeof("cg_fovMin")},
+    {"cg_fov", sizeof("cg_fov")},
+    {"cg_fovScale", sizeof("cg_fovScale")},
+}};
+
+bool MatchesCgFovName(const uint8_t* image, size_t image_size, size_t offset) {
+  for (const auto& name : kCgFovNames) {
+    if (image_size - offset >= name.length &&
+        std::memcmp(image + offset, name.text, name.length) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool IsCgFovNameAt(const uint8_t* image, size_t image_size,
+                   uint32_t image_base, uint32_t address) {
   if (!image || address < image_base) {
     return false;
   }
   const uint64_t offset = uint64_t(address) - uint64_t(image_base);
-  constexpr size_t kNameLength = sizeof(kCgFovName);  // including the NUL
-  if (offset >= image_size || image_size - offset < kNameLength) {
+  if (offset >= image_size) {
     return false;
   }
-  return std::memcmp(image + offset, kCgFovName, kNameLength) == 0;
+  return MatchesCgFovName(image, image_size, static_cast<size_t>(offset));
 }
 
 IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image, size_t image_size,
@@ -42,7 +66,7 @@ IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image, size_t image_size,
   if (!image) {
     return addresses;
   }
-  if (!IsCgFovAt(image, image_size, image_base, cg_fov_address)) {
+  if (!IsCgFovNameAt(image, image_size, image_base, cg_fov_address)) {
     return addresses;
   }
   const int64_t shift = int64_t(cg_fov_address) - int64_t(build.cg_fov_address);
@@ -68,40 +92,42 @@ IOSTouchCameraAddresses ResolveForBuild(const uint8_t* image, size_t image_size,
 bool FindIOSTouchCameraCgFov(const uint8_t* image, size_t image_size,
                              uint32_t image_base, uint32_t reference_address,
                              uint32_t* out_address) {
-  if (!image || image_size < sizeof(kCgFovName)) {
+  if (!image || !out_address) {
     return false;
   }
-  uint32_t best_address = 0;
-  uint64_t best_distance = std::numeric_limits<uint64_t>::max();
-  constexpr size_t kNameLength = sizeof(kCgFovName);  // including the NUL
-  for (size_t offset = 0; offset + kNameLength <= image_size; ++offset) {
-    if (image[offset] != kCgFovName[0] ||
-        std::memcmp(image + offset, kCgFovName, kNameLength) != 0) {
-      continue;
+  for (const auto& name : kCgFovNames) {
+    uint32_t best_address = 0;
+    uint64_t best_distance = std::numeric_limits<uint64_t>::max();
+    const uint8_t first_byte = static_cast<uint8_t>(name.text[0]);
+    for (size_t offset = 0; offset + name.length <= image_size; ++offset) {
+      if (image[offset] != first_byte ||
+          std::memcmp(image + offset, name.text, name.length) != 0) {
+        continue;
+      }
+      const uint32_t address = image_base + static_cast<uint32_t>(offset);
+      const uint64_t distance =
+          address >= reference_address
+              ? uint64_t(address) - uint64_t(reference_address)
+              : uint64_t(reference_address) - uint64_t(address);
+      if (distance < best_distance) {
+        best_distance = distance;
+        best_address = address;
+      }
     }
-    const uint32_t address = image_base + static_cast<uint32_t>(offset);
-    const uint64_t distance =
-        address >= reference_address
-            ? uint64_t(address) - uint64_t(reference_address)
-            : uint64_t(reference_address) - uint64_t(address);
-    if (distance < best_distance) {
-      best_distance = distance;
-      best_address = address;
+    if (best_address != 0) {
+      *out_address = best_address;
+      return true;
     }
   }
-  if (best_address == 0) {
-    return false;
-  }
-  *out_address = best_address;
-  return true;
+  return false;
 }
 
 IOSTouchCameraAddresses ResolveIOSTouchCameraBuild(
     const uint8_t* image, size_t image_size, uint32_t image_base,
     uint64_t module_hash, const IOSTouchCameraBuild& build) {
-  // The running image's name is normally at the reference address: no scan is
-  // needed for the build the table was written for.
-  if (IsCgFovAt(image, image_size, image_base, build.cg_fov_address)) {
+  // A cg_f name is normally at the reference address: no scan is needed for
+  // the build the table was written for.
+  if (IsCgFovNameAt(image, image_size, image_base, build.cg_fov_address)) {
     return ResolveForBuild(image, image_size, image_base, build.cg_fov_address,
                            build);
   }

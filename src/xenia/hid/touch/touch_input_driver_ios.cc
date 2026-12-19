@@ -447,6 +447,7 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
     if (!camera_hook_resolved_ || camera_hook_module_ != module_pointer) {
       camera_hook_resolved_ = true;
       camera_hook_module_ = module_pointer;
+      camera_hook_last_write_ = -1;
       uint64_t module_hash = 0;
       camera_hook_addresses_ =
           ResolveCallOfDutyCameraHook(ks->memory(), ks, &module_hash);
@@ -461,6 +462,15 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   if (camera_hook_addresses_.valid && ks) {
     camera_applied = ApplyCallOfDutyCameraDelta(
         ks->memory(), camera_hook_addresses_, camera_degrees);
+    if (camera_degrees.x != 0.0f || camera_degrees.y != 0.0f) {
+      const int write_state = camera_applied ? 1 : 0;
+      if (camera_hook_last_write_ != write_state) {
+        camera_hook_last_write_ = write_state;
+        XELOGI("iOS touch camera: {} touch camera delta ({}, {})",
+               camera_applied ? "wrote" : "could not write", camera_degrees.x,
+               camera_degrees.y);
+      }
+    }
     // Suppress only the swipe-look stick, so touch does not turn the camera
     // twice. A Look Stick (a MoveStick driving the right thumb) still works.
     // If the camera pointer is not there (a menu, or a wrong guess at a moved

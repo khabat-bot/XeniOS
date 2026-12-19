@@ -22,10 +22,13 @@ namespace touch {
 
 // A game whose camera angle can be written directly. The addresses are for a
 // reference build of the title: the image is scanned for the game's cg_fov
-// name, and the difference between where it is and the reference address is
-// applied to the camera addresses. This keeps the hook working when a title
-// update moves the game's data section, without changing the layout assumed by
-// the camera structure.
+// cvar names, and the difference between the one anchoring the reference and
+// its reference address is applied to the camera addresses. This keeps the
+// hook working when a title update moves the game's data section, without
+// changing the layout assumed by the camera structure. Mousehook's
+// |cg_fov_address| points at the cg_fovMin name in the retail image (it only
+// checks the first four bytes, "cg_f"), so the scan accepts cg_fovMin,
+// cg_fov and cg_fovScale.
 struct IOSTouchCameraBuild {
   const char* name;
   uint32_t cg_fov_address;
@@ -68,16 +71,16 @@ struct IOSTouchCameraAddresses {
   const IOSTouchCameraBuild* build = nullptr;
 };
 
-// Finds "cg_fov" in an image and gives the address nearest the reference.
-// Returns false when the name is not in the image.
+// Finds the game's cg_fov cvar name in an image, trying cg_fovMin first, and
+// gives the address nearest the reference. Returns false when none is in the
+// image.
 bool FindIOSTouchCameraCgFov(const uint8_t* image, size_t image_size,
                              uint32_t image_base, uint32_t reference_address,
                              uint32_t* out_address);
 
-// Resolves the camera addresses for one reference build. When the reference
-// cg_fov itself is in the image the shift is zero and no scan is needed;
-// otherwise the cg_fov nearest the reference address moves every address by
-// the same amount.
+// Resolves the camera addresses for one reference build. When a cg_f name is
+// already at the reference address the shift is zero and no scan is needed;
+// otherwise the nearest cg_f name moves every address by the same amount.
 IOSTouchCameraAddresses ResolveIOSTouchCameraBuild(
     const uint8_t* image, size_t image_size, uint32_t image_base,
     uint64_t module_hash, const IOSTouchCameraBuild& build);

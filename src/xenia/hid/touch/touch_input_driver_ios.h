@@ -78,6 +78,8 @@ class TouchInputDriver final : public InputDriver {
   const void* camera_hook_module_ = nullptr;
   bool camera_hook_resolved_ = false;
   IOSTouchCameraAddresses camera_hook_addresses_;
+  // Last direct camera write result: -1 unknown, 0 not written, 1 written.
+  int camera_hook_last_write_ = -1;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;
   uint64_t last_keystroke_field_ = 0;
