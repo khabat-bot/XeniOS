@@ -29,7 +29,6 @@ constexpr float kMoveStickDoubleTapLateralThreshold = 0.58f;
 constexpr double kSwipeLookHoldSeconds = 0.034;
 constexpr double kSwipeLookTimeoutSeconds = 0.046;
 constexpr double kSwipeLookSmoothingSeconds = 0.010;
-constexpr float kSwipeLookGameDeadzone = 0.20f;  // WaW tuning baseline.
 constexpr float kSwipeLookReferenceSeconds = 1.0f / 60.0f;
 // Degrees of camera turn per full-stick 1/60 s of travel. CoD at full right
 // stick turns roughly 180 degrees per second, so 3 degrees per 12 points at
@@ -247,16 +246,14 @@ IOSTouchPoint IOSTouchSwipeLook::StickAt(
       (kSwipeLookTimeoutSeconds - age) /
           (kSwipeLookTimeoutSeconds - kSwipeLookHoldSeconds),
       0.0, 1.0));
-  // Cap the tuned rate, then apply ADS before encoding the guest deadzone.
-  // Never clip the displacement of an individual touch sample.
+  // Cap the tuned rate, then apply ADS. Never clip the displacement of an
+  // individual touch sample. No deadzone is added to the stick output.
   output = std::min(output, std::clamp(tuning.max_output, 0.1f, 1.0f));
   output = std::min(output * held_look_scale, 1.0f) * fade;
   if (output <= 0.0f) {
     return {};
   }
-  const float stick = kSwipeLookGameDeadzone +
-                      (1.0f - kSwipeLookGameDeadzone) * output;
-  return {rate.x / magnitude * stick, rate.y / magnitude * stick};
+  return {rate.x / magnitude * output, rate.y / magnitude * output};
 }
 
 IOSTouchPoint TouchDirectCameraDegreesForDelta(
@@ -304,13 +301,6 @@ IOSTouchPoint TouchSwipeLookTravelForDelta(
 
 namespace {
 
-// Travel is already measured in rotation with the guest deadzone removed, so
-// the stick sent to the guest must add that deadzone back: a little travel
-// gives a stick just above the guest deadzone, and a full frame of travel
-// gives full stick. Sending travel as a raw stick value made the guest remove
-// its deadzone a second time, so slow fine movement turned nothing. Travel
-// below this effective stick is kept for a later frame instead of dropped.
-constexpr float kMinTouchLookEffectiveStick = 0.02f;
 // Ceiling on undelivered travel, so a stalled poll cannot snap the camera.
 constexpr float kMaxTouchLookTravelSeconds = 0.25f;
 
@@ -336,11 +326,9 @@ IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds) {
     *travel = IOSTouchPoint{};
     return IOSTouchPoint{};
   }
-  const float exact_stick = magnitude / safe_dt;
-  if (exact_stick < kMinTouchLookEffectiveStick) {
-    return IOSTouchPoint{};
-  }
-  const float effective_stick = std::min(exact_stick, 1.0f);
+  // No deadzone and no minimum: any travel gives a proportional stick, so a
+  // very small move still turns the camera a little.
+  const float effective_stick = std::min(magnitude / safe_dt, 1.0f);
   const float direction_x = travel->x / magnitude;
   const float direction_y = travel->y / magnitude;
   const float consumed = effective_stick * safe_dt;
@@ -349,9 +337,8 @@ IOSTouchPoint ConsumeTouchLookTravel(IOSTouchPoint* travel, float dt_seconds) {
   if (std::hypot(travel->x, travel->y) <= 1e-6f) {
     *travel = IOSTouchPoint{};
   }
-  const float stick = kSwipeLookGameDeadzone +
-                      (1.0f - kSwipeLookGameDeadzone) * effective_stick;
-  return IOSTouchPoint{direction_x * stick, direction_y * stick};
+  return IOSTouchPoint{direction_x * effective_stick,
+                       direction_y * effective_stick};
 }
 
 uint8_t ResolveTouchDpadDirections(IOSTouchPoint centre, IOSTouchPoint point,
