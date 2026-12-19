@@ -9,12 +9,21 @@
 
 #include "xenia/hid/touch/touch_layout_ios.h"
 
+#include <cmath>
 #include <memory>
 #include <utility>
 
 namespace xe {
 namespace hid {
 namespace touch {
+
+namespace {
+
+// Ceiling on undelivered direct-camera rotation, so a stalled poll cannot spin
+// the camera on the next frame.
+constexpr float kMaxCameraLookDegrees = 180.0f;
+
+}  // namespace
 
 void IOSTouchResolvedStateBuffer::Store(const IOSTouchResolvedState& state) {
   std::lock_guard<std::mutex> lock(mutex_);
@@ -61,6 +70,35 @@ IOSTouchResolvedState IOSTouchRuntimeModel::LoadResolvedState() const {
 
 void IOSTouchRuntimeModel::ResetResolvedState() {
   resolved_state_.Store(IOSTouchResolvedState{});
+}
+
+void IOSTouchRuntimeModel::AddCameraLookDegrees(
+    const IOSTouchPoint& degrees) {
+  std::lock_guard<std::mutex> lock(camera_look_mutex_);
+  camera_look_degrees_.x += degrees.x;
+  camera_look_degrees_.y += degrees.y;
+  const float magnitude =
+      std::hypot(camera_look_degrees_.x, camera_look_degrees_.y);
+  if (magnitude > kMaxCameraLookDegrees && magnitude > 0.0f) {
+    const float scale = kMaxCameraLookDegrees / magnitude;
+    camera_look_degrees_.x *= scale;
+    camera_look_degrees_.y *= scale;
+  }
+}
+
+IOSTouchPoint IOSTouchRuntimeModel::ConsumeCameraLookDegrees() {
+  std::lock_guard<std::mutex> lock(camera_look_mutex_);
+  const IOSTouchPoint degrees = camera_look_degrees_;
+  camera_look_degrees_ = IOSTouchPoint{};
+  return degrees;
+}
+
+void IOSTouchRuntimeModel::SetDirectCameraActive(bool active) {
+  direct_camera_active_.store(active, std::memory_order_relaxed);
+}
+
+bool IOSTouchRuntimeModel::DirectCameraActive() const {
+  return direct_camera_active_.load(std::memory_order_relaxed);
 }
 
 }  // namespace touch

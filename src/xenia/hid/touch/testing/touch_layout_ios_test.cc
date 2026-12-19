@@ -10,9 +10,13 @@
 #include "xenia/hid/touch/touch_layout_ios.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
 
 #include "third_party/catch/include/catch.hpp"
 #include "xenia/hid/input.h"
+#include "xenia/hid/touch/touch_camera_hook.h"
 #include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_editor.h"
 
@@ -150,6 +154,117 @@ TEST_CASE("Touch input resolver clamps swipe-look vectors") {
       TouchSwipeLookVectorForDelta(IOSTouchPoint{2.0f, 1.0f}, 0.5f, 4.0f, 2.0f);
   REQUIRE(scaled.x == Approx(0.25f));
   REQUIRE(scaled.y == Approx(-0.25f));
+}
+
+TEST_CASE("Direct camera maps finger travel to camera degrees") {
+  IOSTouchAnalogTuning tuning;
+  const auto degrees = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, -12.0f}, 1.0f, 12.0f, 1.0f, tuning);
+  REQUIRE(degrees.x == Approx(3.0f));
+  REQUIRE(degrees.y == Approx(-3.0f));
+
+  // Look Strength and Swipe Distance scale the same way as swipe look.
+  const auto strong = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, 0.0f}, 2.0f, 12.0f, 1.0f, tuning);
+  REQUIRE(strong.x == Approx(6.0f));
+  const auto close = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, 0.0f}, 1.0f, 6.0f, 1.0f, tuning);
+  REQUIRE(close.x == Approx(6.0f));
+
+  tuning.horizontal_scale = 0.5f;
+  tuning.vertical_scale = 0.75f;
+  tuning.invert_x = true;
+  tuning.invert_y = true;
+  const auto inverted = TouchDirectCameraDegreesForDelta(
+      IOSTouchPoint{12.0f, -12.0f}, 1.0f, 12.0f, 2.0f, tuning);
+  REQUIRE(inverted.x == Approx(-1.5f));
+  REQUIRE(inverted.y == Approx(4.5f));
+}
+
+TEST_CASE("Direct camera scales for zoom and follows a moved cg_fov") {
+  const auto unzoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.0f);
+  REQUIRE(unzoomed.x == Approx(3.0f));
+  REQUIRE(unzoomed.y == Approx(1.0f));
+
+  const auto zoomed = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 0.5f);
+  REQUIRE(zoomed.x == Approx(3.0f * 0.475f));
+  REQUIRE(zoomed.y == Approx(1.0f * 0.475f));
+
+  const auto invalid = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 0.0f);
+  REQUIRE(invalid.x == Approx(3.0f));
+  const auto above_one = ScaleIOSTouchCameraForFov({3.0f, 1.0f}, 1.5f);
+  REQUIRE(above_one.x == Approx(3.0f));
+
+  REQUIRE(kCameraBuilds.size() == 2);
+  REQUIRE(kCameraBuilds[0].yaw_offset != kCameraBuilds[1].yaw_offset);
+
+  // A title update can move the data section: the cg_fov name is found in the
+  // image and every camera address moves with it. The TU0 single-player hash
+  // picks the single-player table even though the name is far from the TU7
+  // reference.
+  const uint32_t image_base = 0x82000000;
+  std::vector<uint8_t> image(0x2000, 0);
+  const size_t cg_fov_offset = 0x1800;
+  std::memcpy(image.data() + cg_fov_offset, "cg_fov", sizeof("cg_fov"));
+  const uint32_t moved = image_base + uint32_t(cg_fov_offset);
+  const auto shifted = ResolveIOSTouchCameraAddresses(
+      image.data(), image.size(), image_base, 0x0BDCF02C29127A3DULL);
+  REQUIRE(shifted.valid);
+  REQUIRE(shifted.build == &kCameraBuilds[0]);
+  REQUIRE(shifted.cg_fov_address == moved);
+  const int64_t shift =
+      int64_t(moved) - int64_t(kCameraBuilds[0].cg_fov_address);
+  REQUIRE(shifted.shift == shift);
+  REQUIRE(shifted.base_pointer_address ==
+          static_cast<uint32_t>(int64_t(kCameraBuilds[0].base_pointer_address) +
+                                shift));
+  REQUIRE(shifted.fovscale_address ==
+          static_cast<uint32_t>(int64_t(kCameraBuilds[0].fovscale_address) +
+                                shift));
+
+  // With no known module hash, the table whose reference is nearest wins.
+  const auto nearest = ResolveIOSTouchCameraAddresses(
+      image.data(), image.size(), image_base, 0);
+  REQUIRE(nearest.valid);
+  REQUIRE(nearest.cg_fov_address == moved);
+
+  // A title update that leaves the name at its reference address needs no
+  // scan: the reference TU7 table is exact.
+  std::vector<uint8_t> exact_image(
+      size_t(kCameraBuilds[0].cg_fov_address - image_base) + 0x20, 0);
+  std::memcpy(exact_image.data() +
+                  (kCameraBuilds[0].cg_fov_address - image_base),
+              "cg_fov", sizeof("cg_fov"));
+  const auto exact = ResolveIOSTouchCameraAddresses(
+      exact_image.data(), exact_image.size(), image_base, 0);
+  REQUIRE(exact.valid);
+  REQUIRE(exact.build == &kCameraBuilds[0]);
+  REQUIRE(exact.shift == 0);
+  REQUIRE(exact.base_pointer_address == kCameraBuilds[0].base_pointer_address);
+  REQUIRE(exact.fovscale_address == kCameraBuilds[0].fovscale_address);
+
+  // No cg_fov in the image: no direct camera.
+  std::vector<uint8_t> empty_image(0x2000, 0);
+  REQUIRE_FALSE(ResolveIOSTouchCameraAddresses(
+                    empty_image.data(), empty_image.size(), image_base, 0)
+                    .valid);
+}
+
+TEST_CASE("Direct camera degree accumulator consumes and clamps") {
+  IOSTouchRuntimeModel model;
+  REQUIRE_FALSE(model.DirectCameraActive());
+  model.SetDirectCameraActive(true);
+  REQUIRE(model.DirectCameraActive());
+
+  model.AddCameraLookDegrees({10.0f, 0.0f});
+  model.AddCameraLookDegrees({5.0f, 2.0f});
+  const IOSTouchPoint degrees = model.ConsumeCameraLookDegrees();
+  REQUIRE(degrees.x == Approx(15.0f));
+  REQUIRE(degrees.y == Approx(2.0f));
+  REQUIRE(model.ConsumeCameraLookDegrees().x == Approx(0.0f));
+
+  model.AddCameraLookDegrees({360.0f, 0.0f});
+  REQUIRE(model.ConsumeCameraLookDegrees().x == Approx(180.0f));
 }
 
 TEST_CASE("Touch analog tuning acceleration boosts high velocity swipes") {

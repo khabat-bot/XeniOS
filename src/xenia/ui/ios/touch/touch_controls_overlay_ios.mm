@@ -18,6 +18,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/math.h"
 #include "xenia/hid/touch/touch_layout_editor.h"
+#include "xenia/hid/touch/touch_input_resolver.h"
 #include "xenia/hid/touch/touch_layout_ios.h"
 #import "xenia/ui/ios/shared/ios_theme_controls.h"
 #import "xenia/ui/ios/shared/ios_view_helpers.h"
@@ -4617,11 +4618,17 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
       xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.x));
   const int16_t swipe_ry =
       xe::hid::touch::TouchAxisFromUnit(static_cast<float>(accumulated_right_thumb.y));
+  bool swipe_look_drives = false;
   if (std::abs(static_cast<int>(swipe_rx)) > std::abs(static_cast<int>(state.thumb_rx))) {
     state.thumb_rx = swipe_rx;
+    swipe_look_drives = true;
   }
   if (std::abs(static_cast<int>(swipe_ry)) > std::abs(static_cast<int>(state.thumb_ry))) {
     state.thumb_ry = swipe_ry;
+    swipe_look_drives = true;
+  }
+  if (swipe_look_drives) {
+    state.swipe_look_stick = true;
   }
   // Move output via swipe (LookSwipeZone configured with action=kMove): only
   // override the per-capture left thumb if a swipe contribution actually
@@ -5207,6 +5214,28 @@ NSNotificationName const XeniaTouchGlassDidChangeNotification =
               forControlIndex:capture_it->control_index
                        atTime:current_time
                        tuning:secondary_behavior_state.analog_tuning];
+    }
+    if (runtime_model_ && runtime_model_->DirectCameraActive()) {
+      // Direct camera: feed the raw finger travel to the title hook. Do not
+      // run it through the stick rate model, so nothing is held or replayed
+      // after the finger stops.
+      const float points_per_full_scale = TouchLookPointsPerFullScale();
+      const float vertical_scale = TouchLookVerticalScale();
+      const xe::hid::touch::IOSTouchPoint camera_delta{
+          static_cast<float>(delta.x), static_cast<float>(delta.y)};
+      if (primary_output == xe::hid::touch::IOSTouchAnalogOutput::kLook) {
+        runtime_model_->AddCameraLookDegrees(
+            xe::hid::touch::TouchDirectCameraDegreesForDelta(
+                camera_delta, 1.0f, points_per_full_scale, vertical_scale,
+                control.analog_tuning));
+      }
+      if (secondary_behavior_state.active &&
+          secondary_behavior_state.analog_output == xe::hid::touch::IOSTouchAnalogOutput::kLook) {
+        runtime_model_->AddCameraLookDegrees(
+            xe::hid::touch::TouchDirectCameraDegreesForDelta(
+                camera_delta, 1.0f, points_per_full_scale, vertical_scale,
+                secondary_behavior_state.analog_tuning));
+      }
     }
     capture_it->current_point = new_point;
     capture_it->last_motion_time = current_time;
