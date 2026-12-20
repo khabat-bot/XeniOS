@@ -399,14 +399,14 @@ bool CameraAngleValuesClose(float a, float b, float tolerance) {
          std::fabs(difference - 360.0f) <= tolerance;
 }
 
-// The heap blocks the right-stick look probe found camera angle copies in:
-// two heap allocations that changed with the stick. A candidate only takes
-// a write when both floats still match the live camera angles, so a
-// reallocated block is left alone.
+// The two heap angle copies the right-stick look probe found changing with
+// the stick, 0xB41A379C and 0xB47EBE2C in one run. A candidate only takes
+// a write when both floats still match the live camera angles, so a moved
+// allocation is left alone.
 constexpr std::array<std::pair<uint32_t, uint32_t>, 2>
     kCameraHeapScanRanges = {{
-        {0xB41A3000u, 0x2000u},
-        {0xB47EB000u, 0x2000u},
+        {0xB41A369Cu, 0x200u},
+        {0xB47EBD2Cu, 0x200u},
     }};
 
 // Finds float pairs in [start, start + size) that hold the game's current
@@ -438,7 +438,9 @@ void ScanCameraAngleCopies(Memory* memory, uint32_t start, uint32_t size,
     }
     const float first = static_cast<float>(values[0]);
     const float second = static_cast<float>(values[1]);
-    if (!std::isfinite(first) || !std::isfinite(second)) {
+    if (!std::isfinite(first) || !std::isfinite(second) ||
+        std::fpclassify(first) == FP_SUBNORMAL ||
+        std::fpclassify(second) == FP_SUBNORMAL) {
       continue;
     }
     if (pitch_like(first) && close(first, pitch, 2.0f) &&
