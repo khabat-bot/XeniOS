@@ -502,8 +502,15 @@ void LogCallOfDutyCameraTarget(Memory* memory,
   }
   const size_t log_count = std::min<size_t>(targets.size(), 8);
   for (size_t i = 0; i < log_count; ++i) {
-    XELOGI("iOS touch camera target {}: yaw {:08X}, pitch {:08X}", i,
-           targets[i].yaw_address, targets[i].pitch_address);
+    float target_yaw = 0.0f;
+    float target_pitch = 0.0f;
+    const bool read = ReadCameraAngleTarget(memory, targets[i], &target_yaw,
+                                            &target_pitch);
+    XELOGI(
+        "iOS touch camera target {}: yaw {:08X}, pitch {:08X}, yaw {}, pitch "
+        "{}",
+        i, targets[i].yaw_address, targets[i].pitch_address,
+        read ? target_yaw : 0.0f, read ? target_pitch : 0.0f);
   }
 }
 
@@ -850,9 +857,9 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   } else {
     camera_hook_addresses_ = IOSTouchCameraAddresses{};
   }
-  // The direct camera turns the camera itself: keep the swipe look stick
-  // off while the camera angles are writable, so the game's own right-stick
-  // look does not add a second, dead-zoned turn on top.
+  // The game only runs its camera update while the right stick has input,
+  // so the swipe look stick stays on; the direct camera adds the finger
+  // travel to the game's view angles on top of that.
   runtime_model_->SetDirectCameraActive(camera_hook_addresses_.valid);
   bool camera_applied = false;
   bool camera_target_ready = false;
@@ -873,10 +880,6 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
                camera_applied ? "wrote" : "could not write", camera_degrees.x,
                camera_degrees.y, camera_target_ready ? "ready" : "missing");
       }
-    }
-    if (camera_target_ready && state.swipe_look_stick) {
-      out_state->gamepad.thumb_rx = 0;
-      out_state->gamepad.thumb_ry = 0;
     }
     // The probe runs on the swipe look stick: while it is pushed, the probe
     // logs the floats that change in the image camera block, to confirm the
