@@ -30,13 +30,14 @@ namespace touch {
 // checks the first four bytes, "cg_f"), so the scan accepts cg_fovMin,
 // cg_fov and cg_fovScale.
 //
-// |viewangles_address| is the live camera yaw in the image's data section,
-// in degrees; pitch is the float right before it. The game keeps a {pitch,
-// yaw, roll} vector in front of its 3x3 view axis and turns that camera
-// with the right stick, while Mousehook's camera structure behind
-// |base_pointer_address| is never read by the retail single-player image.
-// A build with viewangles_address writes the view angles; a build without
-// one writes at |base_pointer_address| + |yaw_offset|.
+// |viewangles_address| is the camera yaw in the image's data section, in
+// degrees; pitch is the float right before it and the game's 3x3 view axis
+// follows it. The game keeps the same view angles in more than one place
+// (behind Mousehook's |base_pointer_address| + |yaw_offset| and in copies
+// in its camera block and heap state), so the touch camera writes the
+// rotation to every copy it finds. A build with viewangles_address also
+// writes the view angles in the image; a build without one only writes at
+// |base_pointer_address| + |yaw_offset|.
 struct IOSTouchCameraBuild {
   const char* name;
   uint32_t cg_fov_address;

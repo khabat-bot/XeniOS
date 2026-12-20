@@ -87,7 +87,7 @@ IOSTouchControlDefinition MakeDefaultIOSTouchControlDefinitionImpl(
       control.drag_output = IOSTouchAnalogOutput::kLook;
       // Lifts slow swipes out of the games' own stick dead zones, so fine aim
       // registers.
-      control.analog_tuning.response_curve = 0.25f;
+      control.analog_tuning.response_curve = 0.75f;
       control.visual_opacity = 0.0f;
       control.capture_priority = 8;
       SetIOSTouchControlCustomLabel("Look Background", &control);

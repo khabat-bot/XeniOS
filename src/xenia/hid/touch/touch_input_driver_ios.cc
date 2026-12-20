@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <utility>
+#include <vector>
 
 #include "xenia/base/logging.h"
 #include "xenia/cpu/xex_module.h"
@@ -286,79 +287,267 @@ IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(Memory* memory,
   return resolved;
 }
 
-// The addresses of the camera's yaw and pitch: the game's live view angles
-// in the image when the build lists them, otherwise Mousehook's camera
-// structure behind its base pointer. Pitch is always the float right before
-// yaw.
-bool ResolveCallOfDutyCameraAngles(Memory* memory,
-                                   const IOSTouchCameraAddresses& camera,
-                                   uint32_t* out_yaw_address,
-                                   uint32_t* out_pitch_address) {
-  if (!memory || !out_yaw_address || !out_pitch_address) {
+// A pair of floats holding the game's camera yaw and pitch, in degrees. The
+// game keeps the same view angles in several places: the view angles in the
+// image (when the build lists them), Mousehook's camera structure behind its
+// base pointer, and copies of the angle pair in the camera block and in the
+// heap allocations that turned with its right-stick look.
+struct IOSTouchCameraAngleTarget {
+  uint32_t yaw_address = 0;
+  uint32_t pitch_address = 0;
+};
+
+// The blocks the right-stick look probe found the game's own camera angle
+// copies in: one in the camera block's neighbourhood in the image (scanned
+// around the view angles), and two heap allocations that changed with the
+// right stick. A candidate only takes a write when both floats still match
+// the live camera angles, so a reallocated block is left alone.
+constexpr uint32_t kCameraImageScanBefore = 0x44;
+constexpr uint32_t kCameraImageScanSize = 0x140;
+constexpr uint32_t kCameraPointerScanBefore = 0x100;
+constexpr uint32_t kCameraPointerScanSize = 0x200;
+constexpr uint32_t kCameraHeapCopyDistance = 0x648690;
+constexpr uint32_t kCameraHeapCopyScanBefore = 0x100;
+constexpr uint32_t kCameraHeapCopyScanSize = 0x200;
+constexpr std::array<std::pair<uint32_t, uint32_t>, 2>
+    kCameraHeapScanRanges = {{
+        {0xB41A3000u, 0x2000u},
+        {0xB47EB000u, 0x2000u},
+    }};
+
+bool CameraAngleTargetMapped(Memory* memory,
+                             const IOSTouchCameraAngleTarget& target) {
+  return memory && target.yaw_address && target.pitch_address &&
+         memory->LookupHeap(target.yaw_address) &&
+         memory->LookupHeap(target.pitch_address);
+}
+
+bool ReadCameraAngleTarget(Memory* memory,
+                           const IOSTouchCameraAngleTarget& target,
+                           float* out_yaw, float* out_pitch) {
+  if (!CameraAngleTargetMapped(memory, target)) {
     return false;
   }
-  if (camera.viewangles_address != 0) {
-    const uint32_t yaw_address = camera.viewangles_address;
-    const uint32_t pitch_address = yaw_address - 4u;
-    if (!memory->LookupHeap(yaw_address) ||
-        !memory->LookupHeap(pitch_address)) {
-      return false;
-    }
-    *out_yaw_address = yaw_address;
-    *out_pitch_address = pitch_address;
-    return true;
-  }
-  const auto* base_pointer =
-      memory->TranslateVirtual<xe::be<uint32_t>*>(camera.base_pointer_address);
-  if (!base_pointer) {
+  const auto* yaw =
+      memory->TranslateVirtual<const xe::be<float>*>(target.yaw_address);
+  const auto* pitch =
+      memory->TranslateVirtual<const xe::be<float>*>(target.pitch_address);
+  if (!yaw || !pitch) {
     return false;
   }
-  const uint32_t base_address = static_cast<uint32_t>(*base_pointer);
-  if (base_address == 0) {
+  const float yaw_value = static_cast<float>(*yaw);
+  const float pitch_value = static_cast<float>(*pitch);
+  if (!std::isfinite(yaw_value) || !std::isfinite(pitch_value)) {
     return false;
   }
-  const uint32_t yaw_address =
-      base_address + static_cast<uint32_t>(camera.yaw_offset);
-  const uint32_t pitch_address = yaw_address - 4u;
-  if (!memory->LookupHeap(yaw_address) || !memory->LookupHeap(pitch_address)) {
-    return false;
+  if (out_yaw) {
+    *out_yaw = yaw_value;
   }
-  *out_yaw_address = yaw_address;
-  *out_pitch_address = pitch_address;
+  if (out_pitch) {
+    *out_pitch = pitch_value;
+  }
   return true;
 }
 
-// Logs where the camera angles were found and their values before the first
-// camera write, so a wrong table or a moved camera structure shows up in the
-// log.
+bool WriteCameraAngleTarget(Memory* memory,
+                            const IOSTouchCameraAngleTarget& target,
+                            float yaw_delta, float pitch_delta,
+                            float* out_yaw, float* out_pitch) {
+  if (!CameraAngleTargetMapped(memory, target)) {
+    return false;
+  }
+  auto* yaw = memory->TranslateVirtual<xe::be<float>*>(target.yaw_address);
+  auto* pitch = memory->TranslateVirtual<xe::be<float>*>(target.pitch_address);
+  if (!yaw || !pitch) {
+    return false;
+  }
+  const float yaw_value = static_cast<float>(*yaw);
+  const float pitch_value = static_cast<float>(*pitch);
+  if (!std::isfinite(yaw_value) || !std::isfinite(pitch_value)) {
+    return false;
+  }
+  const float new_yaw = yaw_value + yaw_delta;
+  const float new_pitch = pitch_value + pitch_delta;
+  *yaw = new_yaw;
+  *pitch = new_pitch;
+  if (out_yaw) {
+    *out_yaw = new_yaw;
+  }
+  if (out_pitch) {
+    *out_pitch = new_pitch;
+  }
+  return true;
+}
+
+void AddCameraAngleTarget(
+    std::vector<IOSTouchCameraAngleTarget>* targets,
+    const IOSTouchCameraAngleTarget& target) {
+  for (const auto& existing : *targets) {
+    if (existing.yaw_address == target.yaw_address ||
+        existing.pitch_address == target.pitch_address) {
+      return;
+    }
+  }
+  targets->push_back(target);
+}
+
+// Finds float pairs in [start, start + size) that hold the game's current
+// pitch and yaw, in either order. Only pairs matching both angles are added.
+void ScanCameraAngleCopies(Memory* memory, uint32_t start, uint32_t size,
+                           float pitch, float yaw,
+                           std::vector<IOSTouchCameraAngleTarget>* targets) {
+  if (!memory || size < 8) {
+    return;
+  }
+  const uint32_t end = start + size;
+  if (end < start || !memory->LookupHeap(start) ||
+      !memory->LookupHeap(end - 4)) {
+    return;
+  }
+  auto close = [](float a, float b, float tolerance) {
+    const float difference = std::fabs(a - b);
+    return difference <= tolerance ||
+           std::fabs(difference - 360.0f) <= tolerance;
+  };
+  auto pitch_like = [](float value) {
+    return std::isfinite(value) && value >= -89.5f && value <= 89.5f;
+  };
+  for (uint32_t address = start; address + 8 <= end; address += 4) {
+    const auto* values =
+        memory->TranslateVirtual<const xe::be<float>*>(address);
+    if (!values) {
+      continue;
+    }
+    const float first = static_cast<float>(values[0]);
+    const float second = static_cast<float>(values[1]);
+    if (!std::isfinite(first) || !std::isfinite(second)) {
+      continue;
+    }
+    if (pitch_like(first) && close(first, pitch, 2.0f) &&
+        close(second, yaw, 4.0f)) {
+      AddCameraAngleTarget(targets, {address + 4u, address});
+    } else if (pitch_like(second) && close(second, pitch, 2.0f) &&
+               close(first, yaw, 4.0f)) {
+      AddCameraAngleTarget(targets, {address, address + 4u});
+    }
+  }
+}
+
+// Collects every pair that currently holds the game's camera angles: the
+// image view angles for builds that list them, the camera structure behind
+// Mousehook's base pointer, and copies of the angle pair in the camera
+// block and in the heap blocks the right-stick look turned. The first
+// mapped target is the live view angles the copies are matched against;
+// |out_yaw| and |out_pitch| are those current angles.
+bool CollectCallOfDutyCameraAngleTargets(
+    Memory* memory, const IOSTouchCameraAddresses& camera,
+    std::vector<IOSTouchCameraAngleTarget>* targets, float* out_yaw,
+    float* out_pitch) {
+  targets->clear();
+  if (!memory) {
+    return false;
+  }
+  IOSTouchCameraAngleTarget image_target;
+  if (camera.viewangles_address != 0) {
+    image_target = {camera.viewangles_address,
+                    camera.viewangles_address - 4u};
+    if (CameraAngleTargetMapped(memory, image_target)) {
+      AddCameraAngleTarget(targets, image_target);
+    } else {
+      image_target = {};
+    }
+  }
+  IOSTouchCameraAngleTarget pointer_target;
+  if (const auto* base_pointer =
+          memory->TranslateVirtual<const xe::be<uint32_t>*>(
+              camera.base_pointer_address)) {
+    const uint32_t base_address = static_cast<uint32_t>(*base_pointer);
+    if (base_address != 0) {
+      const uint32_t yaw_address =
+          base_address + static_cast<uint32_t>(camera.yaw_offset);
+      pointer_target = {yaw_address, yaw_address - 4u};
+      if (CameraAngleTargetMapped(memory, pointer_target)) {
+        AddCameraAngleTarget(targets, pointer_target);
+      } else {
+        pointer_target = {};
+      }
+    }
+  }
+  const IOSTouchCameraAngleTarget primary =
+      image_target.yaw_address ? image_target : pointer_target;
+  float yaw_value = 0.0f;
+  float pitch_value = 0.0f;
+  if (!primary.yaw_address ||
+      !ReadCameraAngleTarget(memory, primary, &yaw_value, &pitch_value)) {
+    return false;
+  }
+  if (out_yaw) {
+    *out_yaw = yaw_value;
+  }
+  if (out_pitch) {
+    *out_pitch = pitch_value;
+  }
+  if (image_target.yaw_address) {
+    ScanCameraAngleCopies(memory,
+                          image_target.yaw_address - kCameraImageScanBefore,
+                          kCameraImageScanSize, pitch_value, yaw_value,
+                          targets);
+  }
+  if (pointer_target.yaw_address) {
+    ScanCameraAngleCopies(memory,
+                          pointer_target.yaw_address -
+                              kCameraPointerScanBefore,
+                          kCameraPointerScanSize, pitch_value, yaw_value,
+                          targets);
+    const uint32_t second_copy =
+        pointer_target.yaw_address + kCameraHeapCopyDistance;
+    ScanCameraAngleCopies(memory,
+                          second_copy - kCameraHeapCopyScanBefore,
+                          kCameraHeapCopyScanSize, pitch_value, yaw_value,
+                          targets);
+  }
+  for (const auto& range : kCameraHeapScanRanges) {
+    ScanCameraAngleCopies(memory, range.first, range.second, pitch_value,
+                          yaw_value, targets);
+  }
+  return true;
+}
+
+// Logs where the camera angles are and every copy found before the first
+// camera write, so a wrong table, a moved camera structure or a missing
+// copy shows up in the log.
 void LogCallOfDutyCameraTarget(Memory* memory,
                                const IOSTouchCameraAddresses& camera) {
   if (!memory) {
     return;
   }
-  uint32_t yaw_address = 0;
-  uint32_t pitch_address = 0;
-  if (!ResolveCallOfDutyCameraAngles(memory, camera, &yaw_address,
-                                     &pitch_address)) {
-    XELOGI(
-        "iOS touch camera: camera angles are not mapped (viewangles {:08X}, "
-        "base pointer {:08X})",
-        camera.viewangles_address, camera.base_pointer_address);
-    return;
-  }
+  std::vector<IOSTouchCameraAngleTarget> targets;
+  float yaw = 0.0f;
+  float pitch = 0.0f;
+  const bool ready = CollectCallOfDutyCameraAngleTargets(
+      memory, camera, &targets, &yaw, &pitch);
+  const auto* base_pointer = memory->TranslateVirtual<const xe::be<uint32_t>*>(
+      camera.base_pointer_address);
+  const uint32_t base_address =
+      base_pointer ? static_cast<uint32_t>(*base_pointer) : 0;
   const auto* fovscale_pointer =
       memory->TranslateVirtual<xe::be<float>*>(camera.fovscale_address);
   const float fovscale =
       fovscale_pointer ? static_cast<float>(*fovscale_pointer) : 0.0f;
-  const auto* yaw = memory->TranslateVirtual<xe::be<float>*>(yaw_address);
-  const auto* pitch = memory->TranslateVirtual<xe::be<float>*>(pitch_address);
   XELOGI(
-      "iOS touch camera: angles at {:08X} (viewangles {:08X}), yaw {}, pitch "
-      "{}, fovscale {} ({:08X})",
-      yaw_address, camera.viewangles_address,
-      yaw ? static_cast<float>(*yaw) : 0.0f,
-      pitch ? static_cast<float>(*pitch) : 0.0f, fovscale,
-      camera.fovscale_address);
+      "iOS touch camera: viewangles {:08X}, base {:08X} -> {:08X}, fovscale "
+      "{} ({:08X}), {} target(s), yaw {}, pitch {}",
+      camera.viewangles_address, camera.base_pointer_address, base_address,
+      fovscale, camera.fovscale_address, targets.size(), yaw, pitch);
+  if (!ready) {
+    XELOGI("iOS touch camera: camera angles are not mapped");
+    return;
+  }
+  const size_t log_count = std::min<size_t>(targets.size(), 8);
+  for (size_t i = 0; i < log_count; ++i) {
+    XELOGI("iOS touch camera target {}: yaw {:08X}, pitch {:08X}", i,
+           targets[i].yaw_address, targets[i].pitch_address);
+  }
 }
 
 // Writes the camera's view axis (the forward, left and up rows the game
@@ -404,12 +593,14 @@ void WriteCallOfDutyCameraAxis(Memory* memory,
 }
 
 // Writes the touch rotation straight into the game's camera yaw and pitch,
-// the way Xenia Canary Mousehook does for Call of Duty: into the live view
-// angles in the image for builds that list them, or into Mousehook's camera
-// structure otherwise. Returns false when the camera is not available right
-// now (a menu, say), so the pending rotation is dropped instead of being
-// applied later. |out_target_ready| is true whenever the camera angles can
-// be written right now, even with no pending rotation.
+// the way Xenia Canary Mousehook does for Call of Duty, and into every copy
+// of the camera angles the game keeps in the camera block and in its heap
+// state, so the rendered camera turns even though the game copies its live
+// view angles from one of those places every frame. The same rotation is
+// added to each copy's own angles, so copies that were slightly apart stay
+// apart. Returns false when the camera is not available right now (a menu,
+// say) or there is no pending rotation. |out_target_ready| is true whenever
+// the camera angles can be written right now, even with no pending rotation.
 bool ApplyCallOfDutyCameraDelta(Memory* memory,
                                 const IOSTouchCameraAddresses& camera,
                                 const IOSTouchPoint& degrees,
@@ -420,20 +611,16 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   if (!memory) {
     return false;
   }
-  uint32_t yaw_address = 0;
-  uint32_t pitch_address = 0;
-  if (!ResolveCallOfDutyCameraAngles(memory, camera, &yaw_address,
-                                     &pitch_address)) {
+  std::vector<IOSTouchCameraAngleTarget> targets;
+  float yaw_value = 0.0f;
+  float pitch_value = 0.0f;
+  if (!CollectCallOfDutyCameraAngleTargets(memory, camera, &targets,
+                                           &yaw_value, &pitch_value)) {
     return false;
   }
   const auto* fovscale_pointer =
-      memory->TranslateVirtual<xe::be<float>*>(camera.fovscale_address);
+      memory->TranslateVirtual<const xe::be<float>*>(camera.fovscale_address);
   if (!fovscale_pointer) {
-    return false;
-  }
-  auto* yaw = memory->TranslateVirtual<xe::be<float>*>(yaw_address);
-  auto* pitch = memory->TranslateVirtual<xe::be<float>*>(pitch_address);
-  if (!yaw || !pitch) {
     return false;
   }
   if (out_target_ready) {
@@ -444,19 +631,33 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   }
   const float fovscale = static_cast<float>(*fovscale_pointer);
   const IOSTouchPoint scaled = ScaleIOSTouchCameraForFov(degrees, fovscale);
-  const float yaw_value = static_cast<float>(*yaw);
-  const float pitch_value = static_cast<float>(*pitch);
-  if (!std::isfinite(yaw_value) || !std::isfinite(pitch_value)) {
-    return false;
-  }
   // A rightward finger swipe turns right (yaw decreases in the camera's
   // coordinate system); a downward swipe looks down.
-  const float new_yaw = yaw_value - scaled.x;
-  const float new_pitch = pitch_value + scaled.y;
-  *yaw = new_yaw;
-  *pitch = new_pitch;
-  WriteCallOfDutyCameraAxis(memory, camera, new_pitch, new_yaw);
-  return true;
+  const float yaw_delta = -scaled.x;
+  const float pitch_delta = scaled.y;
+  bool wrote_any = false;
+  bool wrote_image_angles = false;
+  float image_yaw = 0.0f;
+  float image_pitch = 0.0f;
+  for (const auto& target : targets) {
+    float new_yaw = 0.0f;
+    float new_pitch = 0.0f;
+    if (!WriteCameraAngleTarget(memory, target, yaw_delta, pitch_delta,
+                                &new_yaw, &new_pitch)) {
+      continue;
+    }
+    wrote_any = true;
+    if (camera.viewangles_address != 0 &&
+        target.yaw_address == camera.viewangles_address) {
+      wrote_image_angles = true;
+      image_yaw = new_yaw;
+      image_pitch = new_pitch;
+    }
+  }
+  if (wrote_image_angles) {
+    WriteCallOfDutyCameraAxis(memory, camera, image_pitch, image_yaw);
+  }
+  return wrote_any;
 }
 
 // --- Temporary camera probe ------------------------------------------------
@@ -692,9 +893,9 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   } else {
     camera_hook_addresses_ = IOSTouchCameraAddresses{};
   }
-  // The swipe look stick stays on: the game only refreshes its rendered
-  // view axis from the view angles while the right stick has input, so the
-  // direct camera's angle writes go on top of the stick's turn.
+  // The direct camera turns the camera itself: keep the swipe look stick
+  // off while the camera angles are writable, so the game's own right-stick
+  // look does not add a second, dead-zoned turn on top.
   runtime_model_->SetDirectCameraActive(camera_hook_addresses_.valid);
   bool camera_applied = false;
   bool camera_target_ready = false;
@@ -715,6 +916,10 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
                camera_applied ? "wrote" : "could not write", camera_degrees.x,
                camera_degrees.y, camera_target_ready ? "ready" : "missing");
       }
+    }
+    if (camera_target_ready && state.swipe_look_stick) {
+      out_state->gamepad.thumb_rx = 0;
+      out_state->gamepad.thumb_ry = 0;
     }
     // The probe runs on the swipe look stick: while it is pushed, the probe
     // logs the floats that change in the image camera block, to confirm the
