@@ -4,7 +4,6 @@ import sys
 from Crypto.Cipher import AES
 
 path = sys.argv[1]
-focus = int(sys.argv[2], 16) if len(sys.argv) > 2 else None
 
 data = open(path, "rb").read()
 magic, module_flags, header_size, reserved, security_offset, header_count = struct.unpack_from(">6I", data, 0)
@@ -50,8 +49,9 @@ XO31 = {23: "lwzx", 87: "lbzx", 119: "lbzux", 151: "stwx", 215: "stbx",
         28: "and", 60: "andc", 124: "nor", 284: "eqv", 316: "xor", 412: "orc",
         444: "or", 476: "nand", 0: "cmp", 32: "cmpl", 4: "tw", 459: "divwu",
         491: "divw", 235: "mullw", 266: "add", 40: "subf", 10: "addc",
-        138: "adde", 200: "subfc", 202: "subfe", 444: "or", 954: "extsb",
-        922: "extsh", 986: "extsw", 26: "cntlzw", 922: "extsh"}
+        138: "adde", 200: "subfc", 202: "subfe", 954: "extsb",
+        922: "extsh", 986: "extsw", 26: "cntlzw"}
+
 
 def dis(w, at):
     op = w >> 26
@@ -75,14 +75,9 @@ def dis(w, at):
         xo = (w >> 1) & 0x3FF
         rb = (w >> 11) & 31
         name = XO31.get(xo, "op31_" + hex(xo))
-        if xo in (23, 87, 151, 279, 343, 407, 119, 215, 266):
-            return f"{name} r{rd},r{ra},r{rb}"
-        if xo in (28, 60, 124, 284, 316, 412, 444, 476):
-            return f"{name} r{ra},r{rd},r{rb}"
-        if xo in (24, 235, 491, 266, 40, 10, 138, 200, 202, 459):
-            return f"{name} r{rd},r{ra},r{rb}"
         return f"{name} r{rd},r{ra},r{rb}"
     return f"{OPS.get(op, 'op' + str(op))} r{rd},r{ra},{simm:X}"
+
 
 def dump(start_va, count):
     off = start_va - base
@@ -90,44 +85,62 @@ def dump(start_va, count):
         w = struct.unpack_from(">I", image, off + k * 4)[0]
         print(f"{start_va + k * 4:08X}: {w:08X} {dis(w, start_va + k * 4)}")
 
-if focus:
-    dump(focus - 0x40, 160)
-    sys.exit(0)
 
-load_store_ops = {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
-                  48, 49, 50, 51, 52, 53, 54, 55}
 load_ops = {32, 33, 34, 35, 40, 41, 42, 43, 48, 49, 50, 51}
+store_ops = {36, 37, 38, 39, 44, 45, 46, 47, 52, 53, 54, 55}
 code_start = base + 0x0D0000
 code_end = code_start + 0x3A0EBC
-
-# Find code referring to the camera block (0x824DE840..0x824DE870) and the
-# mousehook pointer variable (0x849355D4) by tracking addis/addi/ori addresses.
-anchor = 0x820F6F00
-func_start = 0
-for va in range(anchor, anchor - 0x600, -4):
-    w = struct.unpack_from(">I", image, va - base)[0]
-    if (w >> 26) == 37:  # stwu r1,-N(r1)
-        func_start = va
-        break
-print(f"func near {anchor:08X} starts {func_start:08X}")
-dump(func_start - 8, 24)
-callers = []
+RANGES = [(0x849355C0, 0x849355E0), (0x824DE7F0, 0x824DE950)]
+hi = {}
+refs = []
 for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
     w = struct.unpack_from(">I", image, va - base)[0]
-    if (w >> 26) == 18 and (w & 1):
-        li = w & 0x03FFFFFC
-        li = li - 0x04000000 if li & 0x02000000 else li
-        if va + li == func_start:
-            callers.append(va)
-print(f"callers: {' '.join(f'{c:08X}' for c in callers[:20])}")
-for c in callers[:4]:
-    print(f"--- caller {c:08X} ---")
-    dump(c - 0x60, 40)
+    op = w >> 26
+    rd = (w >> 21) & 31
+    ra = (w >> 16) & 31
+    imm = w & 0xFFFF
+    simm = imm - 0x10000 if imm & 0x8000 else imm
+    if op == 15 and ra == 0:
+        hi[rd] = (imm << 16) & 0xFFFFFFFF
+        continue
+    if op == 24 and ra in hi:
+        val = hi[ra] | imm
+        for lo, hi_bound in RANGES:
+            if lo <= val <= hi_bound:
+                refs.append((va, val))
+        hi[rd] = val
+        continue
+    if op == 25 and ra in hi:
+        hi[rd] = hi[ra] | (imm << 16)
+        continue
+    if op == 14 and ra in hi:
+        val = (hi[ra] + simm) & 0xFFFFFFFF
+        for lo, hi_bound in RANGES:
+            if lo <= val <= hi_bound:
+                refs.append((va, val))
+        hi[rd] = val
+        continue
+    if (op in load_ops or op in store_ops) and ra in hi:
+        val = (hi[ra] + simm) & 0xFFFFFFFF
+        for lo, hi_bound in RANGES:
+            if lo <= val <= hi_bound:
+                refs.append((va, val))
+        if op in load_ops:
+            hi.pop(rd, None)
+        continue
+    if op in (16, 18, 19):
+        continue
+    hi.pop(rd, None)
 
-# Find the viewParms-like struct offsets used in the fov function.
-# Print the data addresses loaded in the function body.
-for va in range(func_start, func_start + 0x300, 4):
-    w = struct.unpack_from(">I", image, va - base)[0]
-    if (w >> 26) == 15 and ((w >> 16) & 31) == 0:
-        imm = w & 0xFFFF
-        print(f"{va:08X}: addis r{(w >> 21) & 31},0,{imm:04X} -> {imm << 16:08X}")
+print(f"refs: {len(refs)}")
+for va, target in refs[:60]:
+    print(f"ref {va:08X} -> {target:08X}")
+seen = []
+for va, target in refs:
+    if any(abs(va - v) < 0x60 for v in seen):
+        continue
+    seen.append(va)
+    print(f"--- ref {va:08X} -> {target:08X} ---")
+    dump(va - 0x40, 32)
+    if len(seen) >= 5:
+        break
