@@ -153,7 +153,9 @@ TEST_CASE("Touch input resolver clamps swipe-look vectors") {
   IOSTouchPoint scaled =
       TouchSwipeLookVectorForDelta(IOSTouchPoint{2.0f, 1.0f}, 0.5f, 4.0f, 2.0f);
   REQUIRE(scaled.x == Approx(0.25f));
-  REQUIRE(scaled.y == Approx(-0.25f));
+  // Games turn the camera slower up and down, so the look stick's vertical
+  // axis is lifted to match the horizontal one.
+  REQUIRE(scaled.y == Approx(-0.625f));
 }
 
 TEST_CASE("Direct camera maps finger travel to camera degrees") {

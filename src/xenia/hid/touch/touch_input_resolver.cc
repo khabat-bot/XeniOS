@@ -122,10 +122,14 @@ IOSTouchPoint TouchSwipeLookVectorForDelta(IOSTouchPoint delta,
       std::clamp(points_per_full_scale, 1.0f, 64.0f);
   const float clamped_look_scale = std::clamp(look_scale, 0.25f, 4.0f);
   const float clamped_vertical_scale = std::clamp(vertical_scale, 0.25f, 4.0f);
-  return ClampTouchLookVector(
-      IOSTouchPoint{delta.x / safe_points_per_full_scale * clamped_look_scale,
-                    -delta.y / safe_points_per_full_scale * clamped_look_scale *
-                        clamped_vertical_scale});
+  // Games turn their camera far slower up and down than left and right with
+  // the right stick (Call of Duty: World at War about a third as fast), so the
+  // look stick is lifted on that axis to keep both axes turning together.
+  constexpr float kSwipeLookVerticalGain = 2.5f;
+  return ClampTouchLookVector(IOSTouchPoint{
+      delta.x / safe_points_per_full_scale * clamped_look_scale,
+      -delta.y / safe_points_per_full_scale * clamped_look_scale *
+          clamped_vertical_scale * kSwipeLookVerticalGain});
 }
 
 IOSTouchPoint TouchDirectCameraDegreesForDelta(
