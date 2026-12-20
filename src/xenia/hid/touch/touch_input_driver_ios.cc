@@ -692,13 +692,10 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   } else {
     camera_hook_addresses_ = IOSTouchCameraAddresses{};
   }
+  // The swipe look stick stays on: the game only refreshes its rendered
+  // view axis from the view angles while the right stick has input, so the
+  // direct camera's angle writes go on top of the stick's turn.
   runtime_model_->SetDirectCameraActive(camera_hook_addresses_.valid);
-  if (camera_hook_addresses_.valid) {
-    // The direct camera turns the game's own view angles, so the swipe look
-    // stick is not sent as well: the game would turn the camera twice.
-    out_state->gamepad.thumb_rx = 0;
-    out_state->gamepad.thumb_ry = 0;
-  }
   bool camera_applied = false;
   bool camera_target_ready = false;
   if (camera_hook_addresses_.valid && ks) {
