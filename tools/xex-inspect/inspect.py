@@ -102,59 +102,32 @@ code_end = code_start + 0x3A0EBC
 
 # Find code referring to the camera block (0x824DE840..0x824DE870) and the
 # mousehook pointer variable (0x849355D4) by tracking addis/addi/ori addresses.
-RANGES = [(0x844C827C, 0x844C827F), (0x844C9C04, 0x844C9C07)]
-hi = {}
-refs = []
-for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
-    off = va - base
-    w = struct.unpack_from(">I", image, off)[0]
-    op = w >> 26
-    rd = (w >> 21) & 31
-    ra = (w >> 16) & 31
-    imm = w & 0xFFFF
-    simm = imm - 0x10000 if imm & 0x8000 else imm
-    if op == 15 and ra == 0:
-        hi[rd] = (imm << 16) & 0xFFFFFFFF
-        continue
-    if op == 24 and ra in hi:
-        hil = hi[ra] | imm
-        for lo, hi_bound in RANGES:
-            if lo <= hil <= hi_bound:
-                refs.append((va, hil))
-        hi[rd] = hil
-        continue
-    if op == 25 and ra in hi:
-        hi[rd] = hi[ra] | (imm << 16)
-        continue
-    if op == 14 and ra in hi:
-        val = (hi[ra] + simm) & 0xFFFFFFFF
-        for lo, hi_bound in RANGES:
-            if lo <= val <= hi_bound:
-                refs.append((va, val))
-        hi[rd] = val
-        continue
-    if op in load_store_ops and ra in hi:
-        val = (hi[ra] + simm) & 0xFFFFFFFF
-        for lo, hi_bound in RANGES:
-            if lo <= val <= hi_bound:
-                refs.append((va, val))
-        if op in load_ops:
-            hi.pop(rd, None)
-        continue
-    if op in (14, 15, 20, 21, 23, 26, 27, 28, 29, 31, 32, 33, 34, 35, 40, 41,
-              42, 43, 48, 49, 50, 51) or op in load_store_ops:
-        hi.pop(rd, None)
-    else:
-        hi.pop(rd, None) if op not in (16, 18, 19) else None
-print(f"data refs: {len(refs)}")
-for va, target in refs[:120]:
-    print(f"ref {va:08X} -> {target:08X}")
-seen = []
-for va, target in refs:
-    if any(abs(va - v) < 0x50 for v in seen):
-        continue
-    seen.append(va)
-    print(f"--- ref {va:08X} -> {target:08X} ---")
-    dump(va - 0x40, 40)
-    if len(seen) >= 6:
+anchor = 0x820F6F00
+func_start = 0
+for va in range(anchor, anchor - 0x600, -4):
+    w = struct.unpack_from(">I", image, va - base)[0]
+    if (w >> 26) == 37:  # stwu r1,-N(r1)
+        func_start = va
         break
+print(f"func near {anchor:08X} starts {func_start:08X}")
+dump(func_start - 8, 24)
+callers = []
+for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
+    w = struct.unpack_from(">I", image, va - base)[0]
+    if (w >> 26) == 18 and (w & 1):
+        li = w & 0x03FFFFFC
+        li = li - 0x04000000 if li & 0x02000000 else li
+        if va + li == func_start:
+            callers.append(va)
+print(f"callers: {' '.join(f'{c:08X}' for c in callers[:20])}")
+for c in callers[:4]:
+    print(f"--- caller {c:08X} ---")
+    dump(c - 0x60, 40)
+
+# Find the viewParms-like struct offsets used in the fov function.
+# Print the data addresses loaded in the function body.
+for va in range(func_start, func_start + 0x300, 4):
+    w = struct.unpack_from(">I", image, va - base)[0]
+    if (w >> 26) == 15 and ((w >> 16) & 31) == 0:
+        imm = w & 0xFFFF
+        print(f"{va:08X}: addis r{(w >> 21) & 31},0,{imm:04X} -> {imm << 16:08X}")
