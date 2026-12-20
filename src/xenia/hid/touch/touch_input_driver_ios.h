@@ -101,6 +101,13 @@ class TouchInputDriver final : public InputDriver {
   // Last direct camera write result: -1 unknown, 0 not written, 1 written.
   int camera_hook_last_write_ = -1;
   bool camera_hook_logged_target_ = false;
+  // The direct camera's absolute view angles, in degrees, while touch look
+  // holds the game's camera. They start from the game's live angles when
+  // touch look moves and are written to every camera angle copy each poll,
+  // so the game's own right-stick turn cannot accumulate.
+  bool camera_direct_active_ = false;
+  float camera_direct_yaw_ = 0.0f;
+  float camera_direct_pitch_ = 0.0f;
   IOSTouchCameraProbe camera_probe_;
   std::mutex keystroke_mutex_;
   bool has_keystroke_state_ = false;

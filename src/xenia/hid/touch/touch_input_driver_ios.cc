@@ -338,10 +338,10 @@ bool ReadCameraAngleTarget(Memory* memory,
   return true;
 }
 
+// Writes absolute camera angles to one angle pair.
 bool WriteCameraAngleTarget(Memory* memory,
                             const IOSTouchCameraAngleTarget& target,
-                            float yaw_delta, float pitch_delta,
-                            float* out_yaw, float* out_pitch) {
+                            float yaw_value, float pitch_value) {
   if (!CameraAngleTargetMapped(memory, target)) {
     return false;
   }
@@ -350,22 +350,28 @@ bool WriteCameraAngleTarget(Memory* memory,
   if (!yaw || !pitch) {
     return false;
   }
-  const float yaw_value = static_cast<float>(*yaw);
-  const float pitch_value = static_cast<float>(*pitch);
-  if (!std::isfinite(yaw_value) || !std::isfinite(pitch_value)) {
-    return false;
-  }
-  const float new_yaw = yaw_value + yaw_delta;
-  const float new_pitch = pitch_value + pitch_delta;
-  *yaw = new_yaw;
-  *pitch = new_pitch;
-  if (out_yaw) {
-    *out_yaw = new_yaw;
-  }
-  if (out_pitch) {
-    *out_pitch = new_pitch;
-  }
+  *yaw = yaw_value;
+  *pitch = pitch_value;
   return true;
+}
+
+// Wraps a yaw angle into (-180, 180], the range the game keeps its view
+// angles in.
+float WrapCameraYaw(float yaw) {
+  yaw = std::fmod(yaw + 180.0f, 360.0f);
+  if (yaw <= 0.0f) {
+    yaw += 360.0f;
+  }
+  return yaw - 180.0f;
+}
+
+float ClampCameraPitch(float pitch) {
+  return std::clamp(pitch, -89.0f, 89.0f);
+}
+
+// Shortest distance between two yaw angles, in degrees.
+float CameraYawDistance(float a, float b) {
+  return std::fabs(std::remainder(a - b, 360.0f));
 }
 
 void AddCameraAngleTarget(
@@ -556,30 +562,37 @@ void WriteCallOfDutyCameraAxis(Memory* memory,
   axis[8] = cp;
 }
 
-// Writes the touch rotation straight into the game's camera yaw and pitch,
-// the way Xenia Canary Mousehook does for Call of Duty, and into every copy
-// of the camera angles the game keeps in the camera block and in its heap
-// state, so the rendered camera turns even though the game copies its live
-// view angles from one of those places every frame. The same rotation is
-// added to each copy's own angles, so copies that were slightly apart stay
-// apart. Returns false when the camera is not available right now (a menu,
-// say) or there is no pending rotation. |out_target_ready| is true whenever
-// the camera angles can be written right now, even with no pending rotation.
-bool ApplyCallOfDutyCameraDelta(Memory* memory,
-                                const IOSTouchCameraAddresses& camera,
-                                const IOSTouchPoint& degrees,
-                                bool* out_target_ready) {
+// Drives the game's camera from the touch finger travel. The game only
+// refreshes its rendered camera while the right stick has input, and its own
+// stick look has a dead zone, smoothing and a slow reversal. Keep the swipe
+// look stick on so the game runs its camera update, but hold the view angles
+// as absolute touch angles: the finger travel is added once to the stored
+// angles and the result is written to every camera angle copy each poll, so
+// the game's own stick turn is overwritten on the next poll instead of
+// accumulating. While touch look is idle the camera is left to the game, and
+// the angles are picked up fresh when touch look moves again. Returns false
+// when the camera is not available right now (a menu, say) or touch look is
+// not moving the camera. |out_target_ready| is true whenever the camera
+// angles can be written right now, even with no touch look motion.
+bool DriveCallOfDutyCamera(Memory* memory,
+                           const IOSTouchCameraAddresses& camera,
+                           const IOSTouchPoint& degrees, bool touch_look_active,
+                           bool* camera_direct_active,
+                           float* camera_direct_yaw,
+                           float* camera_direct_pitch,
+                           bool* out_target_ready) {
   if (out_target_ready) {
     *out_target_ready = false;
   }
-  if (!memory) {
+  if (!memory || !camera_direct_active || !camera_direct_yaw ||
+      !camera_direct_pitch) {
     return false;
   }
   std::vector<IOSTouchCameraAngleTarget> targets;
-  float yaw_value = 0.0f;
-  float pitch_value = 0.0f;
-  if (!CollectCallOfDutyCameraAngleTargets(memory, camera, &targets,
-                                           &yaw_value, &pitch_value)) {
+  float live_yaw = 0.0f;
+  float live_pitch = 0.0f;
+  if (!CollectCallOfDutyCameraAngleTargets(memory, camera, &targets, &live_yaw,
+                                           &live_pitch)) {
     return false;
   }
   const auto* fovscale_pointer =
@@ -590,36 +603,59 @@ bool ApplyCallOfDutyCameraDelta(Memory* memory,
   if (out_target_ready) {
     *out_target_ready = true;
   }
-  if (degrees.x == 0.0f && degrees.y == 0.0f) {
+  if (!touch_look_active) {
+    *camera_direct_active = false;
     return false;
   }
   const float fovscale = static_cast<float>(*fovscale_pointer);
   const IOSTouchPoint scaled = ScaleIOSTouchCameraForFov(degrees, fovscale);
+  if (!*camera_direct_active) {
+    *camera_direct_yaw = WrapCameraYaw(live_yaw);
+    *camera_direct_pitch = ClampCameraPitch(live_pitch);
+    *camera_direct_active = true;
+  } else if (degrees.x == 0.0f && degrees.y == 0.0f) {
+    // While the finger is still, a camera move is the game's own (a cutscene
+    // or a respawn): follow it instead of pinning the old angles.
+    if (CameraYawDistance(live_yaw, *camera_direct_yaw) > 15.0f ||
+        std::fabs(live_pitch - *camera_direct_pitch) > 10.0f) {
+      *camera_direct_yaw = WrapCameraYaw(live_yaw);
+      *camera_direct_pitch = ClampCameraPitch(live_pitch);
+    }
+  }
   // A rightward finger swipe turns right (yaw decreases in the camera's
   // coordinate system); a downward swipe looks down.
-  const float yaw_delta = -scaled.x;
-  const float pitch_delta = scaled.y;
+  *camera_direct_yaw = WrapCameraYaw(*camera_direct_yaw - scaled.x);
+  *camera_direct_pitch = ClampCameraPitch(*camera_direct_pitch + scaled.y);
+  const float yaw = *camera_direct_yaw;
+  const float pitch = *camera_direct_pitch;
+
   bool wrote_any = false;
   bool wrote_image_angles = false;
-  float image_yaw = 0.0f;
-  float image_pitch = 0.0f;
+  const IOSTouchCameraAngleTarget primary = targets.front();
   for (const auto& target : targets) {
-    float new_yaw = 0.0f;
-    float new_pitch = 0.0f;
-    if (!WriteCameraAngleTarget(memory, target, yaw_delta, pitch_delta,
-                                &new_yaw, &new_pitch)) {
+    if (target.yaw_address != primary.yaw_address) {
+      // Only write a copy that still holds the game's camera angles, so a
+      // pointer target that points at unrelated data is left alone.
+      float target_yaw = 0.0f;
+      float target_pitch = 0.0f;
+      if (!ReadCameraAngleTarget(memory, target, &target_yaw, &target_pitch) ||
+          std::fabs(target_pitch) > 90.0f ||
+          CameraYawDistance(target_yaw, live_yaw) > 15.0f ||
+          std::fabs(target_pitch - live_pitch) > 10.0f) {
+        continue;
+      }
+    }
+    if (!WriteCameraAngleTarget(memory, target, yaw, pitch)) {
       continue;
     }
     wrote_any = true;
     if (camera.viewangles_address != 0 &&
         target.yaw_address == camera.viewangles_address) {
       wrote_image_angles = true;
-      image_yaw = new_yaw;
-      image_pitch = new_pitch;
     }
   }
   if (wrote_image_angles) {
-    WriteCallOfDutyCameraAxis(memory, camera, image_pitch, image_yaw);
+    WriteCallOfDutyCameraAxis(memory, camera, pitch, yaw);
   }
   return wrote_any;
 }
@@ -822,6 +858,9 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
   if (!state.gameplay_enabled) {
     runtime_model_->ConsumeCameraLookDegrees();
     runtime_model_->SetDirectCameraActive(false);
+    camera_direct_active_ = false;
+    camera_direct_yaw_ = 0.0f;
+    camera_direct_pitch_ = 0.0f;
     return X_ERROR_SUCCESS;
   }
   out_state->gamepad.buttons = state.buttons;
@@ -847,6 +886,9 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       camera_hook_module_ = module_pointer;
       camera_hook_last_write_ = -1;
       camera_hook_logged_target_ = false;
+      camera_direct_active_ = false;
+      camera_direct_yaw_ = 0.0f;
+      camera_direct_pitch_ = 0.0f;
       camera_probe_ = IOSTouchCameraProbe{};
       uint64_t module_hash = 0;
       camera_hook_addresses_ =
@@ -856,10 +898,12 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
     }
   } else {
     camera_hook_addresses_ = IOSTouchCameraAddresses{};
+    camera_direct_active_ = false;
   }
   // The game only runs its camera update while the right stick has input,
-  // so the swipe look stick stays on; the direct camera adds the finger
-  // travel to the game's view angles on top of that.
+  // so the swipe look stick stays on; the direct camera holds the game's
+  // view angles as absolute touch angles so the game's own stick turn does
+  // not accumulate on top of the finger travel.
   runtime_model_->SetDirectCameraActive(camera_hook_addresses_.valid);
   bool camera_applied = false;
   bool camera_target_ready = false;
@@ -869,8 +913,12 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       camera_hook_logged_target_ = true;
       LogCallOfDutyCameraTarget(ks->memory(), camera_hook_addresses_);
     }
-    camera_applied = ApplyCallOfDutyCameraDelta(
-        ks->memory(), camera_hook_addresses_, camera_degrees,
+    const bool touch_look_active =
+        camera_degrees.x != 0.0f || camera_degrees.y != 0.0f ||
+        state.swipe_look_stick || state.thumb_rx != 0 || state.thumb_ry != 0;
+    camera_applied = DriveCallOfDutyCamera(
+        ks->memory(), camera_hook_addresses_, camera_degrees, touch_look_active,
+        &camera_direct_active_, &camera_direct_yaw_, &camera_direct_pitch_,
         &camera_target_ready);
     if (camera_degrees.x != 0.0f || camera_degrees.y != 0.0f) {
       const int write_state = camera_applied ? 1 : 0;
