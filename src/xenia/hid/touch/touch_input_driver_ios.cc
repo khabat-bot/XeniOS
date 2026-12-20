@@ -709,10 +709,21 @@ bool DriveCallOfDutyCamera(Memory* memory,
   bool wrote_any = false;
   bool wrote_image_angles = false;
   const IOSTouchCameraAngleTarget primary = targets.front();
+  uint32_t pointer_yaw_address = 0;
+  if (const auto* base_pointer =
+          memory->TranslateVirtual<const xe::be<uint32_t>*>(
+              camera.base_pointer_address)) {
+    const uint32_t base_address = static_cast<uint32_t>(*base_pointer);
+    if (base_address != 0) {
+      pointer_yaw_address =
+          base_address + static_cast<uint32_t>(camera.yaw_offset);
+    }
+  }
   for (const auto& target : targets) {
-    if (target.yaw_address != primary.yaw_address) {
+    if (target.yaw_address != primary.yaw_address &&
+        target.yaw_address != pointer_yaw_address) {
       // Only write a copy that still holds the game's camera angles, so a
-      // pointer target that points at unrelated data is left alone.
+      // scanned pair of floats is left alone when the allocation moved.
       float target_yaw = 0.0f;
       float target_pitch = 0.0f;
       if (!ReadCameraAngleTarget(memory, target, &target_yaw, &target_pitch) ||
