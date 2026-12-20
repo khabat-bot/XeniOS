@@ -86,35 +86,28 @@ def dump(start_va, count):
         print(f"{start_va + k * 4:08X}: {w:08X} {dis(w, start_va + k * 4)}")
 
 
+def hexdump(va, size):
+    off = va - base
+    for row in range(0, size, 16):
+        chunk = image[off + row:off + row + 16]
+        text = "".join(chr(c) if 32 <= c < 127 else "." for c in chunk)
+        print(f"{va + row:08X}: {chunk.hex()} {text}")
+
+
 load_ops = {32, 33, 34, 35, 40, 41, 42, 43, 48, 49, 50, 51}
 store_ops = {36, 37, 38, 39, 44, 45, 46, 47, 52, 53, 54, 55}
 code_start = base + 0x0D0000
 code_end = min(code_start + 0x3A0EBC, base + len(image))
 print(f"base {base:08X} image_size {len(image):X}")
 
-NEEDLES = [b"cg_fovMin\x00", b"cg_fovScale\x00", b"cg_fov\x00",
-           b"cl.viewangles", b"refdefViewAngles", b"viewangles",
-           b"AnglesToAxis", b"CG_CalcViewValues", b"CG_CalcFov"]
-string_addrs = []
-for needle in NEEDLES:
-    found = []
-    start = 0
-    while len(found) < 8:
-        i = image.find(needle, start)
-        if i < 0:
-            break
-        found.append(base + i)
-        start = i + 1
-    print(f"str {needle!r}: {[hex(a) for a in found]}")
-    if needle in (b"cg_fovMin\x00", b"cg_fovScale\x00", b"cg_fov\x00"):
-        string_addrs.extend(found)
+hexdump(0x82052F20, 0x80)
+hexdump(0x82057530, 0xA0)
 
-# Code references to the cg_fov strings and to data offsets 0xEAEC/0xEAE8.
-RANGES = [(a - 0x20, a + 0x20) for a in string_addrs]
+# Code references to the cg_fov dvar handles and the viewangles strings.
+RANGES = [(0x844C9C00, 0x844C9C10), (0x844C8270, 0x844C8288),
+          (0x82057558, 0x82057568), (0x820575A0, 0x820575C8)]
 hi = {}
 refs = []
-offset_hits = []
-recent_addis = {}
 for va in range(code_start, code_end - 4, 4):
     w = struct.unpack_from(">I", image, va - base)[0]
     op = w >> 26
@@ -122,11 +115,9 @@ for va in range(code_start, code_end - 4, 4):
     ra = (w >> 16) & 31
     imm = w & 0xFFFF
     simm = imm - 0x10000 if imm & 0x8000 else imm
-    if op == 15:
-        recent_addis[rd] = (va, ra, simm)
-        if ra == 0:
-            hi[rd] = (imm << 16) & 0xFFFFFFFF
-            continue
+    if op == 15 and ra == 0:
+        hi[rd] = (imm << 16) & 0xFFFFFFFF
+        continue
     if op == 24 and ra in hi:
         val = hi[ra] | imm
         for lo, hi_bound in RANGES:
@@ -152,40 +143,53 @@ for va in range(code_start, code_end - 4, 4):
         if op in load_ops:
             hi.pop(rd, None)
         continue
-    if op in load_ops or op in store_ops:
-        # Look for addis reg, reg2, 1; lfs/stfs/lwz/stw ..., -0x1514(reg)
-        base_reg = ra
-        entry = recent_addis.get(base_reg)
-        if entry and va - entry[0] <= 0x20 and entry[2] == 1:
-            total = 0x10000 + simm
-            if 0xEAE0 <= total <= 0xEAF4:
-                offset_hits.append((va, total, op))
-        # Clear addis tracking for the loaded destination? keep simple
-        continue
     if op in (16, 18, 19):
         continue
     hi.pop(rd, None)
 
 print(f"refs {len(refs)}")
-for va, target in refs[:40]:
-    print(f"ref {va:08X} -> {target:08X}")
 seen = []
 for va, target in refs:
-    if any(abs(va - v) < 0x60 for v in seen):
+    if any(abs(va - v) < 0x80 for v in seen):
         continue
     seen.append(va)
     print(f"--- ref {va:08X} -> {target:08X} ---")
-    dump(va - 0x40, 32)
-    if len(seen) >= 4:
+    dump(va - 0x50, 44)
+    if len(seen) >= 8:
         break
 
-print(f"offset_hits {len(offset_hits)}")
+# Float accesses to pointer+offset patterns: track addis+addi sums per register
+# and report any total offset near 0xEAE8/0xEAEC, or static float addresses
+# that appear near code also touching the cg_fov dvar handle.
+recent = {}
+hits = []
+for va in range(code_start, code_end - 4, 4):
+    w = struct.unpack_from(">I", image, va - base)[0]
+    op = w >> 26
+    rd = (w >> 21) & 31
+    ra = (w >> 16) & 31
+    imm = w & 0xFFFF
+    simm = imm - 0x10000 if imm & 0x8000 else imm
+    if op == 15:
+        recent[rd] = (va, simm << 16, 0)
+    elif op == 14 and ra in recent:
+        start, total, _ = recent[ra]
+        if va - start <= 0x18:
+            recent[rd] = (start, total + simm, 0)
+    elif op in load_ops or op in store_ops:
+        if ra in recent:
+            start, total, _ = recent[ra]
+            if va - start <= 0x18:
+                full = (total + simm) & 0xFFFFFFFF
+                if 0xEA00 <= full <= 0xEB80 or 0xE000 <= full <= 0xF000:
+                    hits.append((va, full, op))
+print(f"offset_hits {len(hits)}")
 seen = []
-for va, total, op in offset_hits:
-    if any(abs(va - v) < 0x40 for v in seen):
+for va, total, op in hits:
+    if any(abs(va - v) < 0x30 for v in seen):
         continue
     seen.append(va)
     print(f"--- offset {va:08X} total {total:X} op {OPS.get(op)} ---")
-    dump(va - 0x60, 40)
-    if len(seen) >= 8:
+    dump(va - 0x40, 30)
+    if len(seen) >= 6:
         break
