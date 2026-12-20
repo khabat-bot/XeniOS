@@ -290,30 +290,19 @@ IOSTouchCameraAddresses ResolveCallOfDutyCameraHook(Memory* memory,
 // A pair of floats holding the game's camera yaw and pitch, in degrees. The
 // game keeps the same view angles in several places: the view angles in the
 // image (when the build lists them), Mousehook's camera structure behind its
-// base pointer, and copies of the angle pair in the camera block and in the
-// heap allocations that turned with its right-stick look.
+// base pointer, and a second copy of the angle pair in a heap allocation
+// that turned with its right-stick look.
 struct IOSTouchCameraAngleTarget {
   uint32_t yaw_address = 0;
   uint32_t pitch_address = 0;
 };
 
-// The blocks the right-stick look probe found the game's own camera angle
-// copies in: one in the camera block's neighbourhood in the image (scanned
-// around the view angles), and two heap allocations that changed with the
-// right stick. A candidate only takes a write when both floats still match
-// the live camera angles, so a reallocated block is left alone.
-constexpr uint32_t kCameraImageScanBefore = 0x44;
-constexpr uint32_t kCameraImageScanSize = 0x140;
-constexpr uint32_t kCameraPointerScanBefore = 0x100;
-constexpr uint32_t kCameraPointerScanSize = 0x200;
+// The second heap copy of the camera angles sits this far after Mousehook's
+// yaw: the right-stick look probe found the two heap angle pairs at
+// 0xB41A379C and 0xB47EBE2C in one run, 0x648690 apart. A candidate only
+// takes a write when it still holds the live camera angles, so a moved
+// allocation is left alone.
 constexpr uint32_t kCameraHeapCopyDistance = 0x648690;
-constexpr uint32_t kCameraHeapCopyScanBefore = 0x100;
-constexpr uint32_t kCameraHeapCopyScanSize = 0x200;
-constexpr std::array<std::pair<uint32_t, uint32_t>, 2>
-    kCameraHeapScanRanges = {{
-        {0xB41A3000u, 0x2000u},
-        {0xB47EB000u, 0x2000u},
-    }};
 
 bool CameraAngleTargetMapped(Memory* memory,
                              const IOSTouchCameraAngleTarget& target) {
@@ -391,53 +380,39 @@ void AddCameraAngleTarget(
   targets->push_back(target);
 }
 
-// Finds float pairs in [start, start + size) that hold the game's current
-// pitch and yaw, in either order. Only pairs matching both angles are added.
-void ScanCameraAngleCopies(Memory* memory, uint32_t start, uint32_t size,
-                           float pitch, float yaw,
-                           std::vector<IOSTouchCameraAngleTarget>* targets) {
-  if (!memory || size < 8) {
-    return;
-  }
-  const uint32_t end = start + size;
-  if (end < start || !memory->LookupHeap(start) ||
-      !memory->LookupHeap(end - 4)) {
-    return;
-  }
-  auto close = [](float a, float b, float tolerance) {
-    const float difference = std::fabs(a - b);
-    return difference <= tolerance ||
-           std::fabs(difference - 360.0f) <= tolerance;
-  };
-  auto pitch_like = [](float value) {
-    return std::isfinite(value) && value >= -89.5f && value <= 89.5f;
-  };
-  for (uint32_t address = start; address + 8 <= end; address += 4) {
-    const auto* values =
-        memory->TranslateVirtual<const xe::be<float>*>(address);
-    if (!values) {
-      continue;
-    }
-    const float first = static_cast<float>(values[0]);
-    const float second = static_cast<float>(values[1]);
-    if (!std::isfinite(first) || !std::isfinite(second)) {
-      continue;
-    }
-    if (pitch_like(first) && close(first, pitch, 2.0f) &&
-        close(second, yaw, 4.0f)) {
-      AddCameraAngleTarget(targets, {address + 4u, address});
-    } else if (pitch_like(second) && close(second, pitch, 2.0f) &&
-               close(first, yaw, 4.0f)) {
-      AddCameraAngleTarget(targets, {address, address + 4u});
-    }
-  }
+bool CameraAngleValuesClose(float a, float b, float tolerance) {
+  const float difference = std::fabs(a - b);
+  return difference <= tolerance ||
+         std::fabs(difference - 360.0f) <= tolerance;
 }
 
-// Collects every pair that currently holds the game's camera angles: the
-// image view angles for builds that list them, the camera structure behind
-// Mousehook's base pointer, and copies of the angle pair in the camera
-// block and in the heap blocks the right-stick look turned. The first
-// mapped target is the live view angles the copies are matched against;
+// Adds the heap angle copy at |yaw_address| (pitch is the float before it)
+// if it still holds the live camera angles. A moved allocation or a
+// different pair of floats is left alone.
+void TryAddCameraAngleCopy(Memory* memory, uint32_t yaw_address, float pitch,
+                           float yaw,
+                           std::vector<IOSTouchCameraAngleTarget>* targets) {
+  if (yaw_address < 4u) {
+    return;
+  }
+  const IOSTouchCameraAngleTarget target{yaw_address, yaw_address - 4u};
+  float copy_yaw = 0.0f;
+  float copy_pitch = 0.0f;
+  if (!ReadCameraAngleTarget(memory, target, &copy_yaw, &copy_pitch)) {
+    return;
+  }
+  if (std::fabs(copy_pitch) > 90.0f ||
+      !CameraAngleValuesClose(copy_pitch, pitch, 2.0f) ||
+      !CameraAngleValuesClose(copy_yaw, yaw, 4.0f)) {
+    return;
+  }
+  AddCameraAngleTarget(targets, target);
+}
+
+// Collects every pair that holds the game's camera angles: the image view
+// angles for builds that list them, the camera structure behind
+// Mousehook's base pointer, and the second heap copy. The first mapped
+// target is the live view angles the heap copy is matched against;
 // |out_yaw| and |out_pitch| are those current angles.
 bool CollectCallOfDutyCameraAngleTargets(
     Memory* memory, const IOSTouchCameraAddresses& camera,
@@ -487,28 +462,10 @@ bool CollectCallOfDutyCameraAngleTargets(
   if (out_pitch) {
     *out_pitch = pitch_value;
   }
-  if (image_target.yaw_address) {
-    ScanCameraAngleCopies(memory,
-                          image_target.yaw_address - kCameraImageScanBefore,
-                          kCameraImageScanSize, pitch_value, yaw_value,
-                          targets);
-  }
   if (pointer_target.yaw_address) {
-    ScanCameraAngleCopies(memory,
-                          pointer_target.yaw_address -
-                              kCameraPointerScanBefore,
-                          kCameraPointerScanSize, pitch_value, yaw_value,
-                          targets);
-    const uint32_t second_copy =
-        pointer_target.yaw_address + kCameraHeapCopyDistance;
-    ScanCameraAngleCopies(memory,
-                          second_copy - kCameraHeapCopyScanBefore,
-                          kCameraHeapCopyScanSize, pitch_value, yaw_value,
-                          targets);
-  }
-  for (const auto& range : kCameraHeapScanRanges) {
-    ScanCameraAngleCopies(memory, range.first, range.second, pitch_value,
-                          yaw_value, targets);
+    TryAddCameraAngleCopy(memory,
+                          pointer_target.yaw_address + kCameraHeapCopyDistance,
+                          pitch_value, yaw_value, targets);
   }
   return true;
 }
