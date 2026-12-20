@@ -102,7 +102,7 @@ code_end = code_start + 0x3A0EBC
 
 # Find code referring to the camera block (0x824DE840..0x824DE870) and the
 # mousehook pointer variable (0x849355D4) by tracking addis/addi/ori addresses.
-RANGES = [(0x82052F00, 0x82053000)]
+RANGES = [(0x844C8270, 0x844C8290)]
 hi = {}
 refs = []
 for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
