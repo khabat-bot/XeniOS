@@ -96,73 +96,65 @@ if focus:
 
 load_store_ops = {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
                   48, 49, 50, 51, 52, 53, 54, 55}
-wanted_imms = {0xEAEC, 0xEAE8, 0xEAF0, 0xEAE4}
-matches = []
+load_ops = {32, 33, 34, 35, 40, 41, 42, 43, 48, 49, 50, 51}
 code_start = base + 0x0D0000
 code_end = code_start + 0x3A0EBC
-for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
-    off = va - base
-    w = struct.unpack_from(">I", image, off)[0]
-    op = w >> 26
-    imm = w & 0xFFFF
-    if imm in wanted_imms and op in load_store_ops:
-        matches.append(va)
-print(f"field offset matches: {len(matches)}")
-clusters = []
-for va in matches:
-    if any(abs(va - c) < 0x40 for c in clusters):
-        continue
-    clusters.append(va)
-print("clusters:", " ".join(f"{c:08X}" for c in clusters[:80]))
-for va in clusters[:6]:
-    print(f"--- around {va:08X} ---")
-    dump(va - 0x30, 40)
 
-# Find code referring to the camera block (TU7 0x824DE840 -> TU0 guess
-# 0x8249E840) or the mousehook pointer variable (TU7 0x849355D4 -> TU0 guess
-# 0x848F55D4). Build addis + addi/load/store pairs.
-RANGES = [(0x8249E700, 0x8249E980), (0x848F5400, 0x848F5800)]
+# Find code referring to the camera block (0x824DE840..0x824DE870) and the
+# mousehook pointer variable (0x849355D4) by tracking addis/addi/ori addresses.
+RANGES = [(0x824DE700, 0x824DE980), (0x84934000, 0x84937000)]
+hi = {}
 refs = []
 for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
     off = va - base
     w = struct.unpack_from(">I", image, off)[0]
     op = w >> 26
-    if op != 15:
-        continue
     rd = (w >> 21) & 31
     ra = (w >> 16) & 31
     imm = w & 0xFFFF
-    if ra != 0:
+    simm = imm - 0x10000 if imm & 0x8000 else imm
+    if op == 15 and ra == 0:
+        hi[rd] = (imm << 16) & 0xFFFFFFFF
         continue
-    base_val = (imm << 16) & 0xFFFFFFFF
-    if base_val < 0x82000000 or base_val > 0x85000000:
+    if op == 24 and ra in hi:
+        hil = hi[ra] | imm
+        for lo, hi_bound in RANGES:
+            if lo <= hil <= hi_bound:
+                refs.append((va, hil))
+        hi[rd] = hil
         continue
-    for k in range(1, 10):
-        w2 = struct.unpack_from(">I", image, off + k * 4)[0]
-        op2 = w2 >> 26
-        rd2 = (w2 >> 21) & 31
-        ra2 = (w2 >> 16) & 31
-        imm2 = w2 & 0xFFFF
-        if ra2 != rd or (op2 not in (14, 24) and op2 not in load_store_ops):
-            continue
-        simm = imm2 - 0x10000 if imm2 & 0x8000 else imm2
-        if op2 == 24:
-            target = base_val | imm2
-        else:
-            target = (base_val + simm) & 0xFFFFFFFF
-        for lo, hi in RANGES:
-            if lo <= target <= hi:
-                refs.append((va + k * 4, target))
-                break
-print(f"data block refs: {len(refs)}")
-for va, target in refs[:40]:
+    if op == 25 and ra in hi:
+        hi[rd] = hi[ra] | (imm << 16)
+        continue
+    if op == 14 and ra in hi:
+        val = (hi[ra] + simm) & 0xFFFFFFFF
+        for lo, hi_bound in RANGES:
+            if lo <= val <= hi_bound:
+                refs.append((va, val))
+        hi[rd] = val
+        continue
+    if op in load_store_ops and ra in hi:
+        val = (hi[ra] + simm) & 0xFFFFFFFF
+        for lo, hi_bound in RANGES:
+            if lo <= val <= hi_bound:
+                refs.append((va, val))
+        if op in load_ops:
+            hi.pop(rd, None)
+        continue
+    if op in (14, 15, 20, 21, 23, 26, 27, 28, 29, 31, 32, 33, 34, 35, 40, 41,
+              42, 43, 48, 49, 50, 51) or op in load_store_ops:
+        hi.pop(rd, None)
+    else:
+        hi.pop(rd, None) if op not in (16, 18, 19) else None
+print(f"data refs: {len(refs)}")
+for va, target in refs[:120]:
     print(f"ref {va:08X} -> {target:08X}")
 seen = []
 for va, target in refs:
-    if any(abs(va - v) < 0x60 for v in seen):
+    if any(abs(va - v) < 0x50 for v in seen):
         continue
     seen.append(va)
     print(f"--- ref {va:08X} -> {target:08X} ---")
-    dump(va - 0x30, 32)
-    if len(seen) >= 8:
+    dump(va - 0x40, 40)
+    if len(seen) >= 6:
         break
