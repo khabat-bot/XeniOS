@@ -114,14 +114,14 @@ for va in matches:
         continue
     clusters.append(va)
 print("clusters:", " ".join(f"{c:08X}" for c in clusters[:80]))
-for va in clusters[:30]:
+for va in clusters[:6]:
     print(f"--- around {va:08X} ---")
     dump(va - 0x30, 40)
 
 # Find code referring to the camera block (TU7 0x824DE840 -> TU0 guess
 # 0x8249E840) or the mousehook pointer variable (TU7 0x849355D4 -> TU0 guess
 # 0x848F55D4). Build addis + addi/load/store pairs.
-RANGES = [(0x8249D800, 0x8249F800), (0x848F0000, 0x84940000)]
+RANGES = [(0x8249E700, 0x8249E980), (0x848F5400, 0x848F5800)]
 refs = []
 for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
     off = va - base
@@ -143,7 +143,7 @@ for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
         rd2 = (w2 >> 21) & 31
         ra2 = (w2 >> 16) & 31
         imm2 = w2 & 0xFFFF
-        if ra2 != rd or op2 not in (14, 24) and op2 not in load_store_ops:
+        if ra2 != rd or (op2 not in (14, 24) and op2 not in load_store_ops):
             continue
         simm = imm2 - 0x10000 if imm2 & 0x8000 else imm2
         if op2 == 24:
@@ -155,6 +155,8 @@ for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
                 refs.append((va + k * 4, target))
                 break
 print(f"data block refs: {len(refs)}")
+for va, target in refs[:40]:
+    print(f"ref {va:08X} -> {target:08X}")
 seen = []
 for va, target in refs:
     if any(abs(va - v) < 0x60 for v in seen):
@@ -162,5 +164,5 @@ for va, target in refs:
     seen.append(va)
     print(f"--- ref {va:08X} -> {target:08X} ---")
     dump(va - 0x30, 32)
-    if len(seen) >= 16:
+    if len(seen) >= 8:
         break
