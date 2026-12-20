@@ -94,8 +94,6 @@ if focus:
     dump(focus - 0x40, 160)
     sys.exit(0)
 
-# Find field accesses at the Mousehook view-angle offsets (0xEAEC, 0xEAE8).
-# PPC displacements are signed 16-bit, so they appear as -0x1514 and -0x1518.
 load_store_ops = {32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45,
                   48, 49, 50, 51, 52, 53, 54, 55}
 wanted_imms = {0xEAEC, 0xEAE8, 0xEAF0, 0xEAE4}
@@ -107,7 +105,7 @@ for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
     w = struct.unpack_from(">I", image, off)[0]
     op = w >> 26
     imm = w & 0xFFFF
-    if imm in wanted_imms and (op in load_store_ops or op in (14, 15)):
+    if imm in wanted_imms and op in load_store_ops:
         matches.append(va)
 print(f"field offset matches: {len(matches)}")
 clusters = []
@@ -116,26 +114,53 @@ for va in matches:
         continue
     clusters.append(va)
 print("clusters:", " ".join(f"{c:08X}" for c in clusters[:80]))
-for va in clusters[:40]:
+for va in clusters[:30]:
     print(f"--- around {va:08X} ---")
     dump(va - 0x30, 40)
 
-sys.exit(0)
-
-for needle in (b"cg_fov\x00", b"cg_fovScale\x00", b"cg_fovMin\x00"):
-    i = image.find(needle)
-    print(needle[:-1].decode(), "at", f"{base + i:08X}" if i >= 0 else "none")
-
-find_fov = image.find(b"cg_fovScale\x00")
-if find_fov >= 0:
-    target = base + find_fov
-    print(f"code refers to {target:08X}:")
-    # find code refs
-    for off in range(0, len(image) - 16, 4):
-        w = struct.unpack_from(">I", image, off)[0]
-        if (w >> 26) == 15 and (w & 0xFFFF) == ((target >> 16) & 0xFFFF):
-            for k in range(0, 8):
-                w2 = struct.unpack_from(">I", image, off + k * 4)[0]
-                if (w2 >> 26) in (14, 24) and (w2 & 0xFFFF) == (target & 0xFFFF):
-                    print("ref at", f"{base + off:08X}")
-                    break
+# Find code referring to the camera block (TU7 0x824DE840 -> TU0 guess
+# 0x8249E840) or the mousehook pointer variable (TU7 0x849355D4 -> TU0 guess
+# 0x848F55D4). Build addis + addi/load/store pairs.
+RANGES = [(0x8249D800, 0x8249F800), (0x848F0000, 0x84940000)]
+refs = []
+for va in range(code_start, min(code_end, base + len(image)) - 4, 4):
+    off = va - base
+    w = struct.unpack_from(">I", image, off)[0]
+    op = w >> 26
+    if op != 15:
+        continue
+    rd = (w >> 21) & 31
+    ra = (w >> 16) & 31
+    imm = w & 0xFFFF
+    if ra != 0:
+        continue
+    base_val = (imm << 16) & 0xFFFFFFFF
+    if base_val < 0x82000000 or base_val > 0x85000000:
+        continue
+    for k in range(1, 10):
+        w2 = struct.unpack_from(">I", image, off + k * 4)[0]
+        op2 = w2 >> 26
+        rd2 = (w2 >> 21) & 31
+        ra2 = (w2 >> 16) & 31
+        imm2 = w2 & 0xFFFF
+        if ra2 != rd or op2 not in (14, 24) and op2 not in load_store_ops:
+            continue
+        simm = imm2 - 0x10000 if imm2 & 0x8000 else imm2
+        if op2 == 24:
+            target = base_val | imm2
+        else:
+            target = (base_val + simm) & 0xFFFFFFFF
+        for lo, hi in RANGES:
+            if lo <= target <= hi:
+                refs.append((va + k * 4, target))
+                break
+print(f"data block refs: {len(refs)}")
+seen = []
+for va, target in refs:
+    if any(abs(va - v) < 0x60 for v in seen):
+        continue
+    seen.append(va)
+    print(f"--- ref {va:08X} -> {target:08X} ---")
+    dump(va - 0x30, 32)
+    if len(seen) >= 16:
+        break
