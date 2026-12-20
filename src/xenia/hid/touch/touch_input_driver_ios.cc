@@ -304,6 +304,13 @@ struct IOSTouchCameraAngleTarget {
 // allocation is left alone.
 constexpr uint32_t kCameraHeapCopyDistance = 0x648690;
 
+// Blocks around the image view angles and Mousehook's pointer where the
+// right-stick look probe found the game's own camera angle copies changing.
+constexpr uint32_t kCameraImageScanBefore = 0x44;
+constexpr uint32_t kCameraImageScanSize = 0x140;
+constexpr uint32_t kCameraPointerScanBefore = 0x100;
+constexpr uint32_t kCameraPointerScanSize = 0x200;
+
 bool CameraAngleTargetMapped(Memory* memory,
                              const IOSTouchCameraAngleTarget& target) {
   return memory && target.yaw_address && target.pitch_address &&
@@ -392,6 +399,58 @@ bool CameraAngleValuesClose(float a, float b, float tolerance) {
          std::fabs(difference - 360.0f) <= tolerance;
 }
 
+// The heap blocks the right-stick look probe found camera angle copies in:
+// two heap allocations that changed with the stick. A candidate only takes
+// a write when both floats still match the live camera angles, so a
+// reallocated block is left alone.
+constexpr std::array<std::pair<uint32_t, uint32_t>, 2>
+    kCameraHeapScanRanges = {{
+        {0xB41A3000u, 0x2000u},
+        {0xB47EB000u, 0x2000u},
+    }};
+
+// Finds float pairs in [start, start + size) that hold the game's current
+// pitch and yaw, in either order. Only pairs matching both angles are added.
+void ScanCameraAngleCopies(Memory* memory, uint32_t start, uint32_t size,
+                           float pitch, float yaw,
+                           std::vector<IOSTouchCameraAngleTarget>* targets) {
+  if (!memory || size < 8) {
+    return;
+  }
+  const uint32_t end = start + size;
+  if (end < start || !memory->LookupHeap(start) ||
+      !memory->LookupHeap(end - 4)) {
+    return;
+  }
+  auto close = [](float a, float b, float tolerance) {
+    const float difference = std::fabs(a - b);
+    return difference <= tolerance ||
+           std::fabs(difference - 360.0f) <= tolerance;
+  };
+  auto pitch_like = [](float value) {
+    return std::isfinite(value) && value >= -89.5f && value <= 89.5f;
+  };
+  for (uint32_t address = start; address + 8 <= end; address += 4) {
+    const auto* values =
+        memory->TranslateVirtual<const xe::be<float>*>(address);
+    if (!values) {
+      continue;
+    }
+    const float first = static_cast<float>(values[0]);
+    const float second = static_cast<float>(values[1]);
+    if (!std::isfinite(first) || !std::isfinite(second)) {
+      continue;
+    }
+    if (pitch_like(first) && close(first, pitch, 2.0f) &&
+        close(second, yaw, 4.0f)) {
+      AddCameraAngleTarget(targets, {address + 4u, address});
+    } else if (pitch_like(second) && close(second, pitch, 2.0f) &&
+               close(first, yaw, 4.0f)) {
+      AddCameraAngleTarget(targets, {address, address + 4u});
+    }
+  }
+}
+
 // Adds the heap angle copy at |yaw_address| (pitch is the float before it)
 // if it still holds the live camera angles. A moved allocation or a
 // different pair of floats is left alone.
@@ -468,10 +527,25 @@ bool CollectCallOfDutyCameraAngleTargets(
   if (out_pitch) {
     *out_pitch = pitch_value;
   }
+  if (image_target.yaw_address) {
+    ScanCameraAngleCopies(memory,
+                          image_target.yaw_address - kCameraImageScanBefore,
+                          kCameraImageScanSize, pitch_value, yaw_value,
+                          targets);
+  }
   if (pointer_target.yaw_address) {
+    ScanCameraAngleCopies(memory,
+                          pointer_target.yaw_address -
+                              kCameraPointerScanBefore,
+                          kCameraPointerScanSize, pitch_value, yaw_value,
+                          targets);
     TryAddCameraAngleCopy(memory,
                           pointer_target.yaw_address + kCameraHeapCopyDistance,
                           pitch_value, yaw_value, targets);
+  }
+  for (const auto& range : kCameraHeapScanRanges) {
+    ScanCameraAngleCopies(memory, range.first, range.second, pitch_value,
+                          yaw_value, targets);
   }
   return true;
 }
