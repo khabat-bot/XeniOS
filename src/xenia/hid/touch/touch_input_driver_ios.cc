@@ -593,6 +593,7 @@ bool DriveCallOfDutyCamera(Memory* memory,
   float live_pitch = 0.0f;
   if (!CollectCallOfDutyCameraAngleTargets(memory, camera, &targets, &live_yaw,
                                            &live_pitch)) {
+    *camera_direct_active = false;
     return false;
   }
   const auto* fovscale_pointer =
@@ -924,9 +925,12 @@ X_RESULT TouchInputDriver::GetState(uint32_t user_index,
       const int write_state = camera_applied ? 1 : 0;
       if (camera_hook_last_write_ != write_state) {
         camera_hook_last_write_ = write_state;
-        XELOGI("iOS touch camera: {} touch camera delta ({}, {}), target {}",
-               camera_applied ? "wrote" : "could not write", camera_degrees.x,
-               camera_degrees.y, camera_target_ready ? "ready" : "missing");
+        XELOGI(
+            "iOS touch camera: {} touch camera delta ({}, {}), view ({}, {}), "
+            "target {}",
+            camera_applied ? "wrote" : "could not write", camera_degrees.x,
+            camera_degrees.y, camera_direct_yaw_, camera_direct_pitch_,
+            camera_target_ready ? "ready" : "missing");
       }
     }
     // The probe runs on the swipe look stick: while it is pushed, the probe
